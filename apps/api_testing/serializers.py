@@ -1,7 +1,18 @@
 from rest_framework import serializers
+from apps.ai_orchestration.contracts import LegacyCallerID
+from apps.ai_orchestration.legacy_facade import gateway_v2_enabled
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from datetime import datetime
+
+
+def _reference_only_api_ai_mode():
+    return any(gateway_v2_enabled(caller) for caller in (
+        LegacyCallerID.API_DOCUMENT_EXTRACTOR,
+        LegacyCallerID.API_NAMING,
+        LegacyCallerID.API_MOCK_DATA,
+        LegacyCallerID.API_DESCRIPTION,
+    ))
 
 
 class NullableDateField(serializers.DateField):
@@ -810,6 +821,9 @@ class AIServiceConfigSerializer(serializers.ModelSerializer):
     service_type_display = serializers.CharField(source='get_service_type_display', read_only=True)
     role_display = serializers.CharField(source='get_role_display', read_only=True)
     created_by_name = serializers.CharField(source='created_by.username', read_only=True)
+    project_uid = serializers.UUIDField(source='project.uid', read_only=True)
+    secret_ref_uid = serializers.UUIDField(source='secret_ref.uid', read_only=True)
+    model_route_uid = serializers.UUIDField(source='model_route.uid', read_only=True)
 
     class Meta:
         model = AIServiceConfig
@@ -817,9 +831,36 @@ class AIServiceConfigSerializer(serializers.ModelSerializer):
             'id', 'name', 'service_type', 'service_type_display',
             'role', 'role_display', 'api_key', 'base_url', 'model_name',
             'max_tokens', 'temperature', 'is_active', 'created_by',
-            'created_by_name', 'created_at', 'updated_at'
+            'created_by_name', 'project_uid', 'secret_ref_uid', 'model_route_uid',
+            'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at', 'created_by']
+        extra_kwargs = {'api_key': {'write_only': True}}
+
+    def get_fields(self):
+        fields = super().get_fields()
+        if _reference_only_api_ai_mode():
+            fields.pop('base_url', None)
+            fields.pop('model_name', None)
+        return fields
+
+    def validate(self, attrs):
+        role = attrs.get('role', getattr(self.instance, 'role', None))
+        caller_by_role = {
+            'doc_extractor': LegacyCallerID.API_DOCUMENT_EXTRACTOR,
+            'naming': LegacyCallerID.API_NAMING,
+            'mock_data': LegacyCallerID.API_MOCK_DATA,
+            'description': LegacyCallerID.API_DESCRIPTION,
+        }
+        caller = caller_by_role.get(role)
+        if caller is not None and gateway_v2_enabled(caller):
+            legacy_fields = {'api_key', 'base_url', 'model_name'}
+            if self.instance is None or legacy_fields.intersection(attrs):
+                raise serializers.ValidationError({
+                    'code': 'configuration_invalid',
+                    'detail': 'Reference-only AI configuration is required.',
+                })
+        return super().validate(attrs)
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user

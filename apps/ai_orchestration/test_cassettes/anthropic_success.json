@@ -1,0 +1,26 @@
+{
+  "schema_version": "testhub.llm-provider-cassette/1.0",
+  "synthetic": true,
+  "sanitized": true,
+  "provider": "anthropic",
+  "request": {
+    "model": "anthropic-model-fixture",
+    "messages": [
+      {"role": "system", "content": "Return the requested structured fixture."},
+      {"role": "user", "content": "Produce the local cassette value."}
+    ],
+    "temperature_milli": 0,
+    "max_output_tokens": 64
+  },
+  "response": {
+    "request_id": "msg_fixture_anthropic_001",
+    "stop_reason": "end_turn",
+    "content": "{\"name\":\"cassette\"}",
+    "usage": {
+      "input_tokens": 13,
+      "output_tokens": 5,
+      "cache_read_input_tokens": 3,
+      "cache_creation_input_tokens": 2
+    }
+  }
+}

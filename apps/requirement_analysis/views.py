@@ -31,6 +31,16 @@ from django.utils import timezone
 from asgiref.sync import sync_to_async
 from django.db import models
 
+from apps.ai_orchestration.contracts import AIErrorCode, LegacyCallerID
+from apps.ai_orchestration.legacy_facade import (
+    LegacyFacadeError,
+    dispatch_gateway_caller,
+    gateway_v2_enabled,
+    safe_connection_payload,
+    safe_error_payload,
+    validate_gateway_binding,
+)
+
 from .models import (
     RequirementDocument, RequirementAnalysis, BusinessRequirement,
     GeneratedTestCase, AnalysisTask, AIModelConfig, PromptConfig, TestCaseGenerationTask,
@@ -908,6 +918,8 @@ class AIModelConfigViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if gateway_v2_enabled(LegacyCallerID.REQUIREMENT_GENERATION):
+            queryset = queryset.defer('api_key')
 
         # 按模型类型过滤
         model_type = self.request.query_params.get('model_type')
@@ -935,12 +947,24 @@ class AIModelConfigViewSet(viewsets.ModelViewSet):
         try:
             config = self.get_object()
 
-            logger.info(f"=== 开始测试模型连接 ===")
-            logger.info(f"模型类型: {config.model_type}")
-            logger.info(f"模型名称: {config.model_name}")
-            logger.info(f"API URL: {config.base_url}")
-            logger.info(
-                f"API Key前缀: {config.api_key[:10]}..." if len(config.api_key) > 10 else f"API Key: {config.api_key}")
+            dispatch = dispatch_gateway_caller(
+                caller=LegacyCallerID.REQUIREMENT_GENERATION,
+                operation='connection_test',
+                config=config,
+                actor=request.user,
+                payload={'capability': 'structured_generation'},
+                expected_project_uid=getattr(getattr(config, 'project', None), 'uid', None),
+            )
+            if not dispatch.use_legacy:
+                result = dispatch.result
+                return Response(safe_connection_payload(
+                    capability='structured_generation',
+                    status=result.status,
+                    code=result.code,
+                    trace_uid=result.trace_uid,
+                ))
+
+            logger.info('开始测试 legacy AI 模型连接')
 
             # 准备测试消息
             test_messages = [
@@ -964,17 +988,19 @@ class AIModelConfigViewSet(viewsets.ModelViewSet):
                             )
                         )
 
-                        logger.info(f"API调用成功: {result}")
+                        logger.info('legacy AI 模型连接测试成功')
                         return {
                             'success': True,
-                            'message': '连接测试成功',
-                            'response': result.get('choices', [{}])[0].get('message', {}).get('content', '')
+                            'status': 'available',
+                            'code': 'connection_succeeded',
                         }
                     except asyncio.TimeoutError:
-                        logger.error(f"API连接测试超时 (60秒), URL: {config.base_url}, Model: {config.model_name}")
+                        logger.warning('legacy AI 模型连接测试超时')
                         return {
                             'success': False,
-                            'message': '连接测试超时: 请检查网络连接或API地址是否正确'
+                            'message': '连接测试超时',
+                            'status': 'unavailable',
+                            'code': 'provider_timeout_unknown',
                         }
                     finally:
                         try:
@@ -984,26 +1010,44 @@ class AIModelConfigViewSet(viewsets.ModelViewSet):
                         finally:
                             loop.close()
 
-                except Exception as e:
-                    logger.error(f"API连接测试异常: {repr(e)}, URL: {config.base_url}, Model: {config.model_name}")
-                    import traceback
-                    logger.error(f"详细错误堆栈:\n{traceback.format_exc()}")
+                except Exception:
+                    logger.warning('legacy AI 模型连接测试失败')
                     return {
                         'success': False,
-                        'message': f'连接测试失败: {str(e)}'
+                        'message': '连接测试失败',
+                        'status': 'unavailable',
+                        'code': 'provider_unavailable',
                     }
 
             result = test_api_connection()
 
             if result['success']:
-                return Response(result, status=status.HTTP_200_OK)
+                return Response(safe_connection_payload(
+                    capability='structured_generation',
+                    status=result['status'],
+                    code=result['code'],
+                ), status=status.HTTP_200_OK)
             else:
-                return Response(result, status=status.HTTP_400_BAD_REQUEST)
+                return Response(safe_connection_payload(
+                    capability='structured_generation',
+                    status=result['status'],
+                    code=result['code'],
+                ), status=status.HTTP_400_BAD_REQUEST)
 
-        except Exception as e:
-            logger.error(f"测试连接时出错: {e}")
+        except LegacyFacadeError as exc:
+            return Response(safe_connection_payload(
+                capability='structured_generation',
+                status='unavailable',
+                code=exc.code.value,
+            ), status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except Exception:
+            logger.warning('测试 AI 模型连接失败')
             return Response(
-                {'success': False, 'message': f'测试失败: {str(e)}'},
+                safe_connection_payload(
+                    capability='structured_generation',
+                    status='unavailable',
+                    code=AIErrorCode.INTERNAL_ERROR.value,
+                ),
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -1296,11 +1340,15 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
     def generate(self, request):
         """创建新的测试用例生成任务"""
         try:
+            use_v2 = gateway_v2_enabled(LegacyCallerID.REQUIREMENT_GENERATION)
             serializer = TestCaseGenerationRequestSerializer(data=request.data)
             if not serializer.is_valid():
                 return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
             validated_data = serializer.validated_data
+            canonical_project = validated_data.get('project')
+            if use_v2 and canonical_project is None:
+                raise LegacyFacadeError(AIErrorCode.CONFIGURATION_INVALID)
 
             # 获取活跃的配置
             writer_config = None
@@ -1310,7 +1358,10 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
             if validated_data.get('use_writer_model', True):
                 # 优先查找任意启用的编写模型配置
-                writer_config = AIModelConfig.objects.filter(role='writer', is_active=True).first()
+                writer_configs = AIModelConfig.objects.filter(role='writer', is_active=True)
+                if use_v2:
+                    writer_configs = writer_configs.defer('api_key', 'base_url', 'model_name')
+                writer_config = writer_configs.first()
 
                 if not writer_config:
                     return Response(
@@ -1327,7 +1378,10 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
             if validated_data.get('use_reviewer_model', True):
                 # 优先查找任意启用的评审模型配置
-                reviewer_config = AIModelConfig.objects.filter(role='reviewer', is_active=True).first()
+                reviewer_configs = AIModelConfig.objects.filter(role='reviewer', is_active=True)
+                if use_v2:
+                    reviewer_configs = reviewer_configs.defer('api_key', 'base_url', 'model_name')
+                reviewer_config = reviewer_configs.first()
 
                 if not reviewer_config:
                     return Response(
@@ -1354,7 +1408,7 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
             # 如果请求中包含项目ID，添加到任务数据中
             if 'project' in validated_data and validated_data['project']:
-                task_data['project'] = validated_data['project']
+                task_data['project'] = validated_data['project'].pk
 
             # 处理输出模式：优先使用用户指定的，否则使用生成行为配置的默认值
             output_mode = request.data.get('output_mode')
@@ -1377,6 +1431,45 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
             if task_serializer.is_valid():
                 task = task_serializer.save()
+
+                if use_v2:
+                    if writer_config is None:
+                        raise LegacyFacadeError(AIErrorCode.CONFIGURATION_INVALID)
+                    reviewer_route_uid = None
+                    if reviewer_config is not None:
+                        reviewer_binding = validate_gateway_binding(
+                            caller=LegacyCallerID.REQUIREMENT_GENERATION,
+                            config=reviewer_config,
+                            actor=request.user,
+                        )
+                        if reviewer_binding.project.pk != canonical_project.pk:
+                            raise LegacyFacadeError(AIErrorCode.PERMISSION_DENIED)
+                        reviewer_route_uid = str(reviewer_binding.model_route.uid)
+                    dispatch = dispatch_gateway_caller(
+                        caller=LegacyCallerID.REQUIREMENT_GENERATION,
+                        operation='generate_and_review',
+                        config=writer_config,
+                        actor=request.user,
+                        payload={
+                            'legacy_task_id': task.task_id,
+                            'title': task.title,
+                            'requirement_text': task.requirement_text,
+                            'writer_prompt_id': writer_prompt.pk if writer_prompt else None,
+                            'reviewer_prompt_id': reviewer_prompt.pk if reviewer_prompt else None,
+                            'reviewer_route_uid': reviewer_route_uid,
+                            'output_mode': task.output_mode,
+                        },
+                        expected_project_uid=canonical_project.uid,
+                    )
+                    result = dispatch.result
+                    if result is None or result.run_uid is None:
+                        raise LegacyFacadeError(AIErrorCode.INTERNAL_ERROR)
+                    return Response({
+                        'message': '测试用例生成任务已创建',
+                        'task_id': task.task_id,
+                        'task': task_serializer.data,
+                        'run_uid': str(result.run_uid),
+                    }, status=status.HTTP_201_CREATED)
 
                 # 异步执行生成任务
                 def run_generation_task():
@@ -1788,6 +1881,8 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
             else:
                 return Response(task_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+        except LegacyFacadeError as exc:
+            return Response(safe_error_payload(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except Exception as e:
             logger.error(f"创建生成任务时出错: {e}")
             return Response(

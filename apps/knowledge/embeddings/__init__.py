@@ -1,0 +1,56 @@
+"""Provider-neutral embedding boundary with no automatic adapter registration."""
+
+from apps.knowledge.embeddings.contracts import (
+    DENSE_CACHE_KEY_SCHEMA_VERSION,
+    DENSE_DIMENSIONS,
+    DENSE_DOCUMENT_INPUT_VERSION,
+    DENSE_MODEL_ALIAS,
+    DENSE_PROVIDER,
+    DENSE_QUERY_INPUT_VERSION,
+    DENSE_QUERY_INSTRUCTION,
+    DenseCacheIdentity,
+    DenseCacheValue,
+    DenseDiagnosticCode,
+    DenseEmbeddingAdapter,
+    DenseEmbeddingCache,
+    DenseEmbeddingConfig,
+    DenseEmbeddingError,
+    DenseEmbeddingInput,
+    DenseEmbeddingRequest,
+    DenseEmbeddingResult,
+    DenseErrorCode,
+    DenseVector,
+    build_dense_document_input,
+    build_dense_query_input,
+)
+from apps.knowledge.embeddings.fake import (
+    DeterministicFakeDenseAdapter,
+    InMemoryDenseEmbeddingCache,
+)
+
+
+__all__ = [
+    "DENSE_CACHE_KEY_SCHEMA_VERSION",
+    "DENSE_DIMENSIONS",
+    "DENSE_DOCUMENT_INPUT_VERSION",
+    "DENSE_MODEL_ALIAS",
+    "DENSE_PROVIDER",
+    "DENSE_QUERY_INPUT_VERSION",
+    "DENSE_QUERY_INSTRUCTION",
+    "DenseCacheIdentity",
+    "DenseCacheValue",
+    "DenseDiagnosticCode",
+    "DenseEmbeddingAdapter",
+    "DenseEmbeddingCache",
+    "DenseEmbeddingConfig",
+    "DenseEmbeddingError",
+    "DenseEmbeddingInput",
+    "DenseEmbeddingRequest",
+    "DenseEmbeddingResult",
+    "DenseErrorCode",
+    "DenseVector",
+    "DeterministicFakeDenseAdapter",
+    "InMemoryDenseEmbeddingCache",
+    "build_dense_document_input",
+    "build_dense_query_input",
+]

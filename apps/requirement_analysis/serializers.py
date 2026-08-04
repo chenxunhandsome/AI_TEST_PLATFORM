@@ -1,9 +1,21 @@
 from rest_framework import serializers
+from apps.ai_orchestration.contracts import LegacyCallerID
+from apps.ai_orchestration.legacy_facade import gateway_v2_enabled
+from apps.projects.models import Project
 from .models import (
     RequirementDocument, RequirementAnalysis, BusinessRequirement,
     GeneratedTestCase, AnalysisTask, AIModelConfig, PromptConfig, TestCaseGenerationTask,
     GenerationConfig
 )
+
+
+def _reference_only_ai_model_mode():
+    return any(gateway_v2_enabled(caller) for caller in (
+        LegacyCallerID.REQUIREMENT_GENERATION,
+        LegacyCallerID.UI_CASE_GENERATION,
+        LegacyCallerID.UI_SKILL_OPTIMIZATION,
+        LegacyCallerID.BROWSER_AGENT_TEXT,
+    ))
 
 
 class RequirementDocumentSerializer(serializers.ModelSerializer):
@@ -161,27 +173,37 @@ class AIModelConfigSerializer(serializers.ModelSerializer):
     model_type_display = serializers.CharField(source='get_model_type_display', read_only=True)
     role_display = serializers.CharField(source='get_role_display', read_only=True)
     created_by_name = serializers.CharField(source='created_by.username', read_only=True)
-    api_key_masked = serializers.SerializerMethodField(read_only=True)
+    project_uid = serializers.UUIDField(source='project.uid', read_only=True)
+    secret_ref_uid = serializers.UUIDField(source='secret_ref.uid', read_only=True)
+    model_route_uid = serializers.UUIDField(source='model_route.uid', read_only=True)
     
     class Meta:
         model = AIModelConfig
         fields = ['id', 'name', 'model_type', 'model_type_display', 'role', 'role_display',
-                 'api_key', 'api_key_masked', 'base_url', 'model_name', 'max_tokens', 'temperature', 'top_p', 
+                 'api_key', 'base_url', 'model_name', 'max_tokens', 'temperature', 'top_p',
+                 'project_uid', 'secret_ref_uid', 'model_route_uid',
                  'is_active', 'created_by', 'created_by_name', 'created_at', 'updated_at']
         read_only_fields = ['created_by', 'created_by_name']
         extra_kwargs = {
             'api_key': {'write_only': True}  # API Key只用于写入，不在响应中返回
         }
-    
-    def get_api_key_masked(self, obj):
-        """返回掩码版本的API Key"""
-        if obj.api_key:
-            # 显示前3个字符和后4个字符，中间用*替代
-            if len(obj.api_key) > 7:
-                return f"{obj.api_key[:3]}{'*' * (len(obj.api_key) - 7)}{obj.api_key[-4:]}"
-            else:
-                return '*' * len(obj.api_key)
-        return ''
+
+    def get_fields(self):
+        fields = super().get_fields()
+        if _reference_only_ai_model_mode():
+            fields.pop('base_url', None)
+            fields.pop('model_name', None)
+        return fields
+
+    def validate(self, attrs):
+        if _reference_only_ai_model_mode():
+            legacy_fields = {'api_key', 'base_url', 'model_name'}
+            if self.instance is None or legacy_fields.intersection(attrs):
+                raise serializers.ValidationError({
+                    'code': 'configuration_invalid',
+                    'detail': 'Reference-only AI configuration is required.',
+                })
+        return super().validate(attrs)
     
     def create(self, validated_data):
         # 自动设置创建者
@@ -272,6 +294,11 @@ class TestCaseGenerationRequestSerializer(serializers.Serializer):
     requirement_text = serializers.CharField(help_text="需求描述")
     use_writer_model = serializers.BooleanField(default=True, help_text="是否使用编写模型")
     use_reviewer_model = serializers.BooleanField(default=True, help_text="是否使用评审模型")
+    project = serializers.PrimaryKeyRelatedField(
+        queryset=Project.objects.all(),
+        required=False,
+        allow_null=True,
+    )
 
 
 class GenerationConfigSerializer(serializers.ModelSerializer):

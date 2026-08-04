@@ -942,6 +942,46 @@ export function getAITestCaseGenerationSkillLogs(params) {
   })
 }
 
+export function getExternalMCPServers(params) {
+  return request({
+    url: '/ui-automation/external-mcp-servers/',
+    method: 'get',
+    params
+  })
+}
+
+export function createExternalMCPServer(data) {
+  return request({
+    url: '/ui-automation/external-mcp-servers/',
+    method: 'post',
+    data
+  })
+}
+
+export function updateExternalMCPServer(id, data) {
+  return request({
+    url: `/ui-automation/external-mcp-servers/${id}/`,
+    method: 'patch',
+    data
+  })
+}
+
+export function deleteExternalMCPServer(id) {
+  return request({
+    url: `/ui-automation/external-mcp-servers/${id}/`,
+    method: 'delete'
+  })
+}
+
+export function testExternalMCPServer(id, data) {
+  return request({
+    url: `/ui-automation/external-mcp-servers/${id}/test-search/`,
+    method: 'post',
+    data,
+    timeout: 120000
+  })
+}
+
 export function downloadAITestCaseTemplate() {
   return request({
     url: '/ui-automation/ai-test-case-generation/template/',
@@ -991,6 +1031,13 @@ export function cancelUIPageGraph(id) {
   })
 }
 
+export function pauseUIPageGraph(id) {
+  return request({
+    url: `/ui-automation/page-graphs/${id}/pause/`,
+    method: 'post'
+  })
+}
+
 export function resumeUIPageGraph(id, data) {
   return request({
     url: `/ui-automation/page-graphs/${id}/resume/`,
@@ -1004,6 +1051,14 @@ export function deleteUIPageGraph(id) {
   return request({
     url: `/ui-automation/page-graphs/${id}/`,
     method: 'delete'
+  })
+}
+
+export function cleanupDuplicateUIPageGraphNodes(id) {
+  return request({
+    url: `/ui-automation/page-graphs/${id}/cleanup-duplicates/`,
+    method: 'post',
+    timeout: 120000
   })
 }
 

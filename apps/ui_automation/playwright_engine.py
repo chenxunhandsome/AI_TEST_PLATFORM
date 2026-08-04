@@ -1210,6 +1210,47 @@ class PlaywrightTestEngine:
         log += f"  - 执行时间: {execution_time}秒"
         return True, log, None
 
+    async def _maximize_current_page(self, start_time: float):
+        if self.context is None or self.page is None:
+            return False, "✗ 当前没有可最大化的页面", None
+
+        current_page = self.page
+        if current_page.is_closed():
+            return False, "✗ 当前页面已关闭，无法最大化", None
+
+        try:
+            await current_page.bring_to_front()
+        except Exception:
+            pass
+
+        maximized_by = 'CDP'
+        try:
+            session = await self.context.new_cdp_session(current_page)
+            window_info = await session.send('Browser.getWindowForTarget')
+            await session.send(
+                'Browser.setWindowBounds',
+                {
+                    'windowId': window_info['windowId'],
+                    'bounds': {'windowState': 'maximized'},
+                },
+            )
+        except Exception:
+            maximized_by = 'viewport'
+            try:
+                await current_page.set_viewport_size({'width': 1920, 'height': 1080})
+            except Exception as exc:
+                return False, f"✗ 最大化当前页面失败: {exc}", None
+
+        if hasattr(current_page, 'wait_for_timeout'):
+            await current_page.wait_for_timeout(300)
+
+        execution_time = round(time.time() - start_time, 2)
+        log = "✓ 最大化当前页面成功\n"
+        log += f"  - 当前页面: {current_page.url}\n"
+        log += f"  - 执行方式: {maximized_by}\n"
+        log += f"  - 执行时间: {execution_time}秒"
+        return True, log, None
+
     async def execute_step(self, step, element_data: Dict) -> Tuple[bool, str, Optional[str]]:
         """
         执行单个测试步骤
@@ -1338,6 +1379,9 @@ class PlaywrightTestEngine:
 
             elif action_type == 'closeCurrentPage':
                 return await self._close_current_page(start_time)
+
+            elif action_type == 'maximizeWindow':
+                return await self._maximize_current_page(start_time)
 
             elif action_type == 'refreshCurrentPage':
                 if self.page is None or (hasattr(self.page, 'is_closed') and self.page.is_closed()):

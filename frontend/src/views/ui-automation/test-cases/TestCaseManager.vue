@@ -493,6 +493,7 @@
                             <el-option :label="t('uiAutomation.testCase.actionSwitchTab')" value="switchTab" />
                             <el-option label="刷新当前页" value="refreshCurrentPage" />
                             <el-option :label="t('uiAutomation.testCase.actionCloseCurrentPage')" value="closeCurrentPage" />
+                            <el-option label="最大化" value="maximizeWindow" />
                             <el-option label="画布点击" value="canvasClick" />
                             <el-option label="画布拖拽" value="canvasDrag" />
                           </el-select>
@@ -4251,8 +4252,8 @@ const captureScrollCoordinate = async (step, field) => {
       throw new Error('滚动坐标采集浏览器启动失败')
     }
 
-    const selectedPageIndex = Number(scrollCoordinatePickerActivePageIndex.value ?? 0)
     await refreshScrollCoordinatePickerPages(false)
+    const selectedPageIndex = Number(scrollCoordinatePickerActivePageIndex.value ?? 0)
     await switchScrollCoordinatePickerPage(selectedPageIndex, false)
     const isLocalMode = session.mode === 'local'
     const targetTypeLabel = step?.element_id ? '所选滚动容器' : '整个页面'
@@ -4350,8 +4351,8 @@ const captureCanvasCoordinate = async (step, field) => {
       throw new Error('画布坐标采集浏览器启动失败')
     }
 
-    const selectedPageIndex = Number(scrollCoordinatePickerActivePageIndex.value ?? 0)
     await refreshScrollCoordinatePickerPages(false)
+    const selectedPageIndex = Number(scrollCoordinatePickerActivePageIndex.value ?? 0)
     await switchScrollCoordinatePickerPage(selectedPageIndex, false)
 
     const isLocalMode = session.mode === 'local'
@@ -5901,7 +5902,7 @@ const isCanvasAction = (actionType) => {
 }
 
 const needsElement = (actionType) => {
-  return !['wait', 'switchTab', 'screenshot', 'refreshCurrentPage', 'closeCurrentPage', 'canvasClick', 'canvasDrag'].includes(actionType)
+  return !['wait', 'switchTab', 'screenshot', 'refreshCurrentPage', 'closeCurrentPage', 'maximizeWindow', 'canvasClick', 'canvasDrag'].includes(actionType)
 }
 
 const applyImportTargetTransaction = (importedSteps) => {
@@ -6606,7 +6607,8 @@ const getActionTypeText = (actionType) => {
     'wait': t('uiAutomation.testCase.actionType.wait'),
     'switchTab': t('uiAutomation.testCase.actionSwitchTab'),
     'refreshCurrentPage': '刷新当前页',
-    'closeCurrentPage': t('uiAutomation.testCase.actionCloseCurrentPage')
+    'closeCurrentPage': t('uiAutomation.testCase.actionCloseCurrentPage'),
+    'maximizeWindow': '最大化'
   }
   return textMap[actionType] || actionType
 }
@@ -6661,7 +6663,8 @@ const getActionText = (actionType) => {
     'wait': t('uiAutomation.testCase.actionText.wait'),
     'switchTab': t('uiAutomation.testCase.actionSwitchTab'),
     'refreshCurrentPage': '刷新当前页',
-    'closeCurrentPage': t('uiAutomation.testCase.actionCloseCurrentPage')
+    'closeCurrentPage': t('uiAutomation.testCase.actionCloseCurrentPage'),
+    'maximizeWindow': '最大化'
   }
   return actionMap[actionType] || actionType
 }

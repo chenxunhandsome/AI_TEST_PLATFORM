@@ -621,6 +621,27 @@ class AIServiceConfig(models.Model):
     temperature = models.FloatField(default=0.7, verbose_name='温度参数')
     is_active = models.BooleanField(default=True, verbose_name='是否启用')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='创建者')
+    project = models.ForeignKey(
+        'projects.Project',
+        on_delete=models.PROTECT,
+        related_name='api_ai_service_configs',
+        null=True,
+        blank=True,
+    )
+    secret_ref = models.ForeignKey(
+        'core.SecretRef',
+        on_delete=models.PROTECT,
+        related_name='api_ai_service_configs',
+        null=True,
+        blank=True,
+    )
+    model_route = models.ForeignKey(
+        'ai_orchestration.LLMModelRoute',
+        on_delete=models.PROTECT,
+        related_name='api_ai_service_configs',
+        null=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
 
@@ -632,6 +653,27 @@ class AIServiceConfig(models.Model):
         indexes = [
             models.Index(fields=['service_type', 'role']),
             models.Index(fields=['is_active']),
+            models.Index(
+                fields=['project', 'role', 'is_active'],
+                name='api_ai_gateway_lookup_idx',
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                check=(
+                    models.Q(
+                        project__isnull=True,
+                        secret_ref__isnull=True,
+                        model_route__isnull=True,
+                    )
+                    | models.Q(
+                        project__isnull=False,
+                        secret_ref__isnull=False,
+                        model_route__isnull=False,
+                    )
+                ),
+                name='api_ai_gateway_fields_ck',
+            ),
         ]
 
     def __str__(self):

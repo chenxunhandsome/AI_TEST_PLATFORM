@@ -28,6 +28,7 @@ from .views import (
     AITestCaseGenerationSkillTriggerViewSet,
     AITestCaseGenerationSkillViewSet,
     AITestCaseGenerationViewSet,
+    ExternalMCPServerViewSet,
     UiNotificationLogViewSet,
     OperationRecordViewSet,
     UiDashboardViewSet,
@@ -76,6 +77,7 @@ router.register(r'ai-test-case-generation-skill-triggers', AITestCaseGenerationS
 router.register(r'ai-test-case-generation-skill-dependencies', AITestCaseGenerationSkillDependencyViewSet, basename='ai-test-case-generation-skill-dependencies')
 router.register(r'ai-test-case-generation-skill-logs', AITestCaseGenerationSkillExecutionLogViewSet, basename='ai-test-case-generation-skill-logs')
 router.register(r'ai-test-case-generation', AITestCaseGenerationViewSet, basename='ai-test-case-generation')
+router.register(r'external-mcp-servers', ExternalMCPServerViewSet, basename='external-mcp-servers')
 router.register(r'notification-logs', UiNotificationLogViewSet)
 router.register(r'operation-records', OperationRecordViewSet)
 router.register(r'local-runners', LocalRunnerViewSet, basename='local-runners')

@@ -1,0 +1,27 @@
+{
+  "schema_version": "testhub.llm-provider-cassette/1.0",
+  "synthetic": true,
+  "sanitized": true,
+  "provider": "internal_gpt",
+  "request": {
+    "model": "internal-model-fixture",
+    "messages": [
+      {"role": "system", "content": "Return the requested structured fixture."},
+      {"role": "user", "content": "Produce the local cassette value."}
+    ],
+    "temperature_milli": 0,
+    "max_output_tokens": 64
+  },
+  "response": {
+    "request_id": "req_fixture_internal_001",
+    "finish_reason": "stop",
+    "content": "{\"name\":\"cassette\"}",
+    "usage": {
+      "input_tokens": 11,
+      "output_tokens": 5,
+      "cache_tokens": 2,
+      "reasoning_tokens": 1,
+      "total_tokens": 16
+    }
+  }
+}

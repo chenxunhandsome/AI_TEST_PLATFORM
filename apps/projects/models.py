@@ -1,6 +1,10 @@
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
+
+from apps.core.identifiers import UUID7ValidationError, generate_uuid7, parse_uuid7
 from apps.users.models import User
+
 
 class Project(models.Model):
     """项目模型"""
@@ -11,6 +15,7 @@ class Project(models.Model):
         ('archived', '已归档'),
     ]
     
+    uid = models.UUIDField(default=generate_uuid7, unique=True, editable=False)
     name = models.CharField(max_length=200, verbose_name='项目名称')
     description = models.TextField(blank=True, verbose_name='项目描述')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active', verbose_name='状态')
@@ -21,12 +26,37 @@ class Project(models.Model):
     
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        """Require UUIDv7 and reject changes to a persisted stable UID."""
+
+        try:
+            self.uid = parse_uuid7(self.uid)
+        except (TypeError, UUID7ValidationError) as exc:
+            raise ValidationError(
+                {'uid': ValidationError('Project UID must be a UUIDv7.', code='invalid')}
+            ) from exc
+
+        if not self._state.adding and self.pk is not None:
+            database = kwargs.get('using') or self._state.db
+            persisted_uid = (
+                type(self).objects.using(database)
+                .filter(pk=self.pk)
+                .values_list('uid', flat=True)
+                .first()
+            )
+            if persisted_uid is not None and self.uid != persisted_uid:
+                raise ValidationError(
+                    {'uid': ValidationError('Project UID is immutable.', code='immutable')}
+                )
+        return super().save(*args, **kwargs)
     
     class Meta:
         db_table = 'projects'
         verbose_name = '项目'
         verbose_name_plural = '项目'
         ordering = ['-created_at']
+
 
 class ProjectMember(models.Model):
     """项目成员"""
@@ -48,6 +78,7 @@ class ProjectMember(models.Model):
         unique_together = ['project', 'user']
         verbose_name = '项目成员'
         verbose_name_plural = '项目成员'
+
 
 class ProjectEnvironment(models.Model):
     """项目环境"""

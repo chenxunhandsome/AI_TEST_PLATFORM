@@ -1,7 +1,13 @@
 # -*- coding: utf-8 -*-
+"""Deprecated duplicate AI model module kept for source compatibility only.
+
+Production code must import the canonical models from ``models.py`` and route
+enabled v2 callers through ``apps.ai_orchestration.legacy_facade``.  This
+module is intentionally not imported by the application and will not receive
+compatibility fields or a second migration.
 """
-AI模型配置和服务
-"""
+
+DEPRECATED_ZERO_IMPORT_CONTRACT = True
 
 from django.db import models
 from django.contrib.auth import get_user_model

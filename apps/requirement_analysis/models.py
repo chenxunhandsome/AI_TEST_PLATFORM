@@ -2,6 +2,8 @@ from django.db import models
 from django.utils import timezone
 from apps.users.models import User
 from apps.projects.models import Project
+from apps.ai_orchestration.contracts import LegacyCallerID
+from apps.ai_orchestration.legacy_facade import ensure_legacy_direct_allowed
 import json
 import httpx
 import asyncio
@@ -223,6 +225,27 @@ class AIModelConfig(models.Model):
     top_p = models.FloatField(default=0.9, verbose_name='Top P参数')
     is_active = models.BooleanField(default=True, verbose_name='是否启用')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='创建者')
+    project = models.ForeignKey(
+        'projects.Project',
+        on_delete=models.PROTECT,
+        related_name='requirement_ai_model_configs',
+        null=True,
+        blank=True,
+    )
+    secret_ref = models.ForeignKey(
+        'core.SecretRef',
+        on_delete=models.PROTECT,
+        related_name='requirement_ai_model_configs',
+        null=True,
+        blank=True,
+    )
+    model_route = models.ForeignKey(
+        'ai_orchestration.LLMModelRoute',
+        on_delete=models.PROTECT,
+        related_name='requirement_ai_model_configs',
+        null=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
 
@@ -232,6 +255,29 @@ class AIModelConfig(models.Model):
         verbose_name_plural = 'AI模型配置'
         # 移除 unique_together 约束，允许同一个 role 有多个配置
         # 在应用层面通过代码控制：每个 role 只能有一个 is_active=True 的配置
+        indexes = [
+            models.Index(
+                fields=['project', 'role', 'is_active'],
+                name='req_ai_gateway_lookup_idx',
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                check=(
+                    models.Q(
+                        project__isnull=True,
+                        secret_ref__isnull=True,
+                        model_route__isnull=True,
+                    )
+                    | models.Q(
+                        project__isnull=False,
+                        secret_ref__isnull=False,
+                        model_route__isnull=False,
+                    )
+                ),
+                name='req_ai_gateway_fields_ck',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.get_model_type_display()} - {self.get_role_display()}"
@@ -436,6 +482,7 @@ class AIModelService:
         Returns:
             API响应字典
         """
+        ensure_legacy_direct_allowed(LegacyCallerID.REQUIREMENT_GENERATION)
         headers = {
             'Authorization': f'Bearer {config.api_key}',
             'Content-Type': 'application/json'
@@ -539,6 +586,7 @@ class AIModelService:
         """
         流式调用OpenAI兼容格式的API，支持自动续写
         """
+        ensure_legacy_direct_allowed(LegacyCallerID.REQUIREMENT_GENERATION)
         headers = {
             'Authorization': f'Bearer {config.api_key}',
             'Content-Type': 'application/json'

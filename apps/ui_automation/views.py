@@ -1,6 +1,6 @@
 ﻿from rest_framework import viewsets, status
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth import get_user_model
@@ -31,6 +31,8 @@ from types import SimpleNamespace
 from urllib.parse import quote
 from playwright.sync_api import sync_playwright
 
+from apps.ai_orchestration.contracts import LegacyCallerID
+from apps.ai_orchestration.legacy_facade import LegacyFacadeError, safe_error_payload
 from .models import (
     UiProject, LocatorStrategy, Element, TestScript, TestSuite,
     TestSuiteScript, TestExecution, Screenshot,
@@ -44,7 +46,7 @@ from .models import (
     AITestCaseGenerationSkillModule, AITestCaseGenerationSkillTrigger,
     AITestCaseGenerationRecord,
     AICase, AIExecutionRecord, LocalRunner,
-    UIPageGraph, UIPageNode, UIPageElement, UIPageEdge
+    UIPageGraph, UIPageNode, UIPageElement, UIPageEdge, ExternalMCPServer
 )
 from .serializers import (
     UiProjectSerializer, UiProjectCreateSerializer, UiProjectUpdateSerializer,
@@ -68,7 +70,8 @@ from .serializers import (
     AITestCaseGenerationSkillModuleSerializer, AITestCaseGenerationSkillTriggerSerializer,
     AITestCaseGenerationRecordSerializer,
     AICaseSerializer, AIExecutionRecordSerializer,
-    UIPageGraphSerializer, UIPageNodeSerializer, UIPageElementSerializer, UIPageEdgeSerializer
+    UIPageGraphSerializer, UIPageNodeSerializer, UIPageElementSerializer, UIPageEdgeSerializer,
+    ExternalMCPServerSerializer
 )
 from .operation_logger import log_operation
 from .locator_strategy_defaults import ensure_default_locator_strategies
@@ -116,9 +119,11 @@ from .ai_case_generator import (
     optimize_skill_with_ai,
     parse_uploaded_case_source,
 )
+from .mcp_service import retrieve_mcp_generation_context
 from .page_graph_service import (
     build_page_graph_context,
     build_coverage_from_state,
+    cleanup_duplicate_page_graph_nodes,
     create_page_graph,
     latest_completed_graph,
     latest_generation_graph,
@@ -3062,6 +3067,38 @@ class UIPageGraphViewSet(viewsets.ModelViewSet):
         graph.save(update_fields=['status', 'error_message', 'completed_at', 'heartbeat_at', 'progress', 'crawl_state', 'updated_at'])
         return Response({'message': '页面图谱爬取已取消', 'graph': self.get_serializer(graph).data})
 
+    @action(detail=True, methods=['post'], url_path='pause')
+    def pause(self, request, pk=None):
+        graph = self.get_object()
+        if graph.status not in {'pending', 'running'}:
+            return Response({'message': '当前图谱任务不在运行中', 'graph': self.get_serializer(graph).data})
+        now = timezone.now()
+        message = '用户暂停页面图谱爬取，可点击“继续”恢复剩余队列'
+        graph.status = 'paused'
+        graph.error_message = message
+        graph.completed_at = now
+        graph.heartbeat_at = now
+        progress = dict(graph.progress or {})
+        coverage = build_coverage_from_state(
+            progress,
+            graph.crawl_state or {},
+            SimpleNamespace(
+                max_pages=int((graph.crawl_config or {}).get('max_pages') or progress.get('max_pages') or 30),
+                max_actions=int((graph.crawl_config or {}).get('max_actions') or progress.get('max_actions') or 1000),
+            ),
+            status='paused',
+            error_message=message,
+        )
+        progress.update({'stage': 'paused', 'status': 'paused', 'error_message': message, 'updated_at': now.isoformat(), **coverage})
+        crawl_state = dict(graph.crawl_state or {})
+        crawl_state['coverage'] = coverage
+        crawl_state['paused_at'] = now.isoformat()
+        crawl_state['updated_at'] = now.isoformat()
+        graph.crawl_state = crawl_state
+        graph.progress = progress
+        graph.save(update_fields=['status', 'error_message', 'completed_at', 'heartbeat_at', 'progress', 'crawl_state', 'updated_at'])
+        return Response({'message': '页面图谱爬取已暂停，可点击“继续”恢复', 'graph': self.get_serializer(graph).data})
+
     @action(detail=True, methods=['post'], url_path='resume')
     def resume(self, request, pk=None):
         graph = self.get_object()
@@ -3072,6 +3109,25 @@ class UIPageGraphViewSet(viewsets.ModelViewSet):
             return Response({'error': f'页面图谱继续爬取失败: {exc}'}, status=status.HTTP_400_BAD_REQUEST)
         graph = self.get_queryset().get(id=graph.id)
         return Response({'message': '页面图谱继续爬取任务已提交，后台正在执行', 'graph': self.get_serializer(graph).data})
+
+    @action(detail=True, methods=['post'], url_path='cleanup-duplicates')
+    def cleanup_duplicates(self, request, pk=None):
+        graph = self.get_object()
+        try:
+            result = cleanup_duplicate_page_graph_nodes(graph)
+        except Exception as exc:
+            logger.error('页面图谱清理重复节点失败: %s', exc, exc_info=True)
+            return Response({'error': f'页面图谱清理重复节点失败: {exc}'}, status=status.HTTP_400_BAD_REQUEST)
+        graph = self.get_queryset().get(id=graph.id)
+        return Response({
+            'message': (
+                f'重复节点清理完成：合并 {result.get("merged_groups", 0)} 组，'
+                f'删除 {result.get("removed_nodes", 0)} 个节点，'
+                f'删除 {result.get("deleted_self_edges", 0) + result.get("deleted_duplicate_edges", 0)} 条重复路径'
+            ),
+            'result': result,
+            'graph': self.get_serializer(graph).data,
+        })
 
 
 class UIPageNodeViewSet(viewsets.ModelViewSet):
@@ -3139,6 +3195,13 @@ class ElementViewSet(viewsets.ModelViewSet):
     filterset_fields = ['project', 'locator_strategy', 'element_type', 'validation_status', 'group']
     search_fields = ['name', 'description', 'page', 'component_name']
 
+    def should_include_page_graph_synced_elements(self):
+        value = str(self.request.query_params.get('include_page_graph_synced') or '').strip().lower()
+        return value in {'1', 'true', 'yes', 'on'}
+
+    def exclude_page_graph_synced_elements(self, queryset):
+        return queryset.exclude(group__parent_group__name='页面图谱自动同步').exclude(group__name='页面图谱自动同步')
+
     def get_serializer_class(self):
         if self.action in ['list', 'retrieve']:
             return ElementEnhancedSerializer
@@ -3150,9 +3213,14 @@ class ElementViewSet(viewsets.ModelViewSet):
         accessible_projects = UiProject.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
-        return Element.objects.filter(project__in=accessible_projects).select_related(
+        queryset = Element.objects.filter(project__in=accessible_projects).select_related(
             'project', 'group', 'locator_strategy', 'created_by', 'parent_element'
-        ).prefetch_related('script_usages__script').order_by('page', 'name')
+        )
+        if self.action in {'list', 'tree'} and not self.should_include_page_graph_synced_elements():
+            queryset = self.exclude_page_graph_synced_elements(queryset)
+        if self.action in {'list', 'retrieve', 'usages'}:
+            queryset = queryset.prefetch_related('script_usages__script')
+        return queryset.order_by('page', 'name')
 
     def filter_queryset(self, queryset):
         # 先应用默认的过滤器
@@ -3303,7 +3371,31 @@ class ElementViewSet(viewsets.ModelViewSet):
         if not project_id:
             return Response({'error': '需要指定项目ID'}, status=status.HTTP_400_BAD_REQUEST)
 
-        elements = self.get_queryset().filter(project_id=project_id)
+        elements = (
+            self.get_queryset()
+            .filter(project_id=project_id)
+            .select_related(None)
+            .select_related('locator_strategy')
+            .only(
+                'id',
+                'project_id',
+                'locator_strategy_id',
+                'name',
+                'description',
+                'element_type',
+                'locator_strategy__name',
+                'locator_value',
+                'component_name',
+                'validation_status',
+                'usage_count',
+                'group_id',
+                'page',
+                'wait_timeout',
+                'force_action',
+                'is_visible',
+                'is_enabled',
+            )
+        )
         tree_data = self._build_element_tree(elements)
         return Response(tree_data)
 
@@ -4810,6 +4902,13 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 log_parts.append(f"- 页面刷新成功 - 耗时 {execution_time}s")
             else:
                 log_parts.append("- 页面刷新失败 - 当前页面不可用或刷新超时")
+
+        elif step.action_type == 'maximizeWindow':
+            log_parts.append("最大化当前页面")
+            if step_result == 'success':
+                log_parts.append(f"- 页面最大化成功 - 耗时 {execution_time}s")
+            else:
+                log_parts.append("- 页面最大化失败 - 当前页面不可用")
 
         else:
             # 默认处理其他操作类型
@@ -7880,6 +7979,55 @@ class AITestCaseGenerationSkillViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(skill).data)
 
 
+class ExternalMCPServerViewSet(viewsets.ModelViewSet):
+    """Manage external MCP knowledge servers for AI UI generation."""
+    serializer_class = ExternalMCPServerSerializer
+    permission_classes = [IsAuthenticated]
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ['project', 'transport', 'is_active', 'include_in_ui_generation']
+    search_fields = ['name', 'description', 'endpoint_url', 'command', 'search_tool_name']
+    ordering_fields = ['name', 'updated_at', 'created_at']
+    ordering = ['name']
+
+    def get_queryset(self):
+        accessible_projects = get_accessible_projects_for_user(self.request.user)
+        return ExternalMCPServer.objects.filter(project__in=accessible_projects).select_related(
+            'project', 'created_by'
+        )
+
+    def perform_create(self, serializer):
+        project = serializer.validated_data.get('project')
+        if project not in get_accessible_projects_for_user(self.request.user):
+            raise PermissionDenied('No permission to configure MCP for this project')
+        serializer.save(created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        project = serializer.validated_data.get('project') or serializer.instance.project
+        if project not in get_accessible_projects_for_user(self.request.user):
+            raise PermissionDenied('No permission to configure MCP for this project')
+        serializer.save()
+
+    @action(detail=True, methods=['post'], url_path='test-search')
+    def test_search(self, request, pk=None):
+        server = self.get_object()
+        source_text = str(request.data.get('text') or request.data.get('query') or '').strip()
+        if not source_text:
+            source_text = 'test MCP knowledge retrieval'
+        result = retrieve_mcp_generation_context(
+            server.project,
+            source_text,
+            server_ids=[server.id],
+            enabled=True,
+        )
+        return Response({
+            'success': not result.get('warnings'),
+            'keywords': result.get('keywords') or [],
+            'context': result.get('context') or '',
+            'results': result.get('results') or [],
+            'warnings': result.get('warnings') or [],
+        })
+
+
 class AITestCaseGenerationViewSet(viewsets.ModelViewSet):
     """Generate importable UI automation test case manifests from text or files."""
     serializer_class = AITestCaseGenerationRecordSerializer
@@ -7910,8 +8058,19 @@ class AITestCaseGenerationViewSet(viewsets.ModelViewSet):
 
         skill = self._resolve_skill(request)
         model_config_id = request.data.get('model_config_id') or request.data.get('ai_model_config_id')
-        model_config = get_generation_model_config(model_config_id)
+        model_config = get_generation_model_config(
+            model_config_id,
+            caller=LegacyCallerID.UI_CASE_GENERATION,
+        )
         use_ai = not str(request.data.get('use_ai', '1')).strip().lower() in {'0', 'false', 'no', 'off'}
+        use_mcp = not str(request.data.get('use_mcp', '1')).strip().lower() in {'0', 'false', 'no', 'off'}
+        mcp_server_ids = self._parse_mcp_server_ids(request.data.get('mcp_server_ids'))
+        mcp_result = retrieve_mcp_generation_context(
+            project,
+            source_text,
+            server_ids=mcp_server_ids,
+            enabled=use_mcp,
+        )
         skill_content, skill_route_info = build_routed_generation_skill_content(
             project,
             source_text,
@@ -7933,19 +8092,31 @@ class AITestCaseGenerationViewSet(viewsets.ModelViewSet):
         else:
             page_graph_warnings.append('当前项目暂无已完成页面图谱，AI生成未使用页面图谱上下文；如需更准确定位，请先在页面图谱中爬取被测系统')
 
-        manifest, warnings, generation_mode = generate_ui_test_case_manifest(
-            project,
-            source_text,
-            skill_content=skill_content,
-            model_config=model_config,
-            use_ai=use_ai
-        )
+        try:
+            manifest, warnings, generation_mode = generate_ui_test_case_manifest(
+                project,
+                source_text,
+                skill_content=skill_content,
+                model_config=model_config,
+                use_ai=use_ai,
+                mcp_context=mcp_result.get('context') or '',
+                actor=request.user,
+                canonical_project_uid=request.data.get('project_uid'),
+            )
+        except LegacyFacadeError as exc:
+            return Response(safe_error_payload(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE)
         route_warnings = skill_route_info.get('warnings') or []
         selected_modules = skill_route_info.get('selected_modules') or []
         if selected_modules:
             module_names = '、'.join(module.get('name') or module.get('code') for module in selected_modules[:6])
             route_warnings.append(f'已按用例意图加载 {len(selected_modules)} 个Skill模块: {module_names}')
-        warnings = list(uploaded_source.warnings) + page_graph_warnings + list(route_warnings) + warnings
+        mcp_warnings = []
+        mcp_results = mcp_result.get('results') or []
+        if use_mcp and mcp_results:
+            server_names = '、'.join(result.get('server_name') or str(result.get('server_id')) for result in mcp_results[:6])
+            mcp_warnings.append(f'已参考外部MCP知识库 {len(mcp_results)} 个: {server_names}')
+        mcp_warnings.extend(mcp_result.get('warnings') or [])
+        warnings = list(uploaded_source.warnings) + mcp_warnings + page_graph_warnings + list(route_warnings) + warnings
 
         if natural_text and uploaded_source.text:
             source_type = 'mixed'
@@ -7995,6 +8166,21 @@ class AITestCaseGenerationViewSet(viewsets.ModelViewSet):
                 'selected_modules': selected_modules,
                 'prompt_chars': skill_route_info.get('prompt_chars') or len(skill_content),
                 'warnings': skill_route_info.get('warnings') or [],
+            },
+            'mcp_context': {
+                'enabled': use_mcp,
+                'keywords': mcp_result.get('keywords') or [],
+                'server_count': len(mcp_results),
+                'servers': [
+                    {
+                        'id': result.get('server_id'),
+                        'name': result.get('server_name'),
+                        'transport': result.get('transport'),
+                        'tool_name': result.get('tool_name'),
+                    }
+                    for result in mcp_results
+                ],
+                'warnings': mcp_result.get('warnings') or [],
             },
         })
 
@@ -8058,9 +8244,21 @@ class AITestCaseGenerationViewSet(viewsets.ModelViewSet):
         skill = self._resolve_skill(request, create_default=True)
         current_content = request.data.get('current_skill') or (skill.content if skill else DEFAULT_UI_GENERATION_SKILL)
         model_config_id = request.data.get('model_config_id') or request.data.get('ai_model_config_id')
-        model_config = get_generation_model_config(model_config_id)
+        model_config = get_generation_model_config(
+            model_config_id,
+            caller=LegacyCallerID.UI_SKILL_OPTIMIZATION,
+        )
 
-        optimized_content, warnings = optimize_skill_with_ai(current_content, instruction, model_config=model_config)
+        try:
+            optimized_content, warnings = optimize_skill_with_ai(
+                current_content,
+                instruction,
+                model_config=model_config,
+                actor=request.user,
+                canonical_project_uid=request.data.get('project_uid'),
+            )
+        except LegacyFacadeError as exc:
+            return Response(safe_error_payload(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE)
         save_mode = request.data.get('save_mode', 'preview')
         saved_skill = None
 
@@ -8139,6 +8337,26 @@ class AITestCaseGenerationViewSet(viewsets.ModelViewSet):
         if create_default:
             return ensure_default_ai_generation_skill(request.user)
         return ensure_default_ai_generation_skill(request.user)
+
+    def _parse_mcp_server_ids(self, raw_value):
+        if raw_value in [None, '', 'null']:
+            return None
+        if isinstance(raw_value, str):
+            try:
+                parsed = json.loads(raw_value)
+            except json.JSONDecodeError:
+                parsed = [item.strip() for item in raw_value.split(',') if item.strip()]
+        elif isinstance(raw_value, (list, tuple, set)):
+            parsed = raw_value
+        else:
+            parsed = [raw_value]
+        server_ids = []
+        for item in parsed:
+            try:
+                server_ids.append(int(item))
+            except (TypeError, ValueError):
+                continue
+        return server_ids or None
 
 
 def ensure_default_ai_generation_skill(user):

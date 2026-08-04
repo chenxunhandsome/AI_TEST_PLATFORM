@@ -4,6 +4,14 @@ from pathlib import Path
 from decouple import config
 import os
 
+from backend.feature_flags import (
+    load_ai_workflow_callers,
+    load_ai_workflow_v2,
+    load_feature_flags,
+    load_knowledge_ingestion_v2,
+    load_qdrant_retrieval_v2,
+)
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -71,9 +79,37 @@ LOCAL_APPS = [
     'apps.app_automation.apps.AppAutomationConfig',  # APP自动化测试
     'apps.core',
     'apps.data_factory',
+    # WP-101 skeletons stay installed so checks and component health remain
+    # available; all future business capabilities are still flag-gated.
+    'apps.knowledge.apps.KnowledgeConfig',
+    'apps.ai_orchestration.apps.AIOrchestrationConfig',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
+
+# AI platform capabilities are opt-in. Missing values default off; invalid
+# literals become value-free markers and are rejected by Django system checks.
+AI_PLATFORM_FEATURE_FLAGS = load_feature_flags(
+    lambda env_name: config(env_name, default=None)
+)
+AI_WORKFLOW_V2 = load_ai_workflow_v2(
+    lambda env_name: config(env_name, default=None)
+)
+AI_WORKFLOW_V2_CALLERS = load_ai_workflow_callers(
+    lambda env_name: config(env_name, default=None)
+)
+(
+    KNOWLEDGE_INGESTION_V2_WRITE,
+    KNOWLEDGE_INGESTION_V2_READ,
+) = load_knowledge_ingestion_v2(
+    lambda env_name: config(env_name, default=None)
+)
+(
+    QDRANT_PROJECTION_V1_WRITE,
+    HYBRID_RETRIEVAL_V2_READ,
+) = load_qdrant_retrieval_v2(
+    lambda env_name: config(env_name, default=None)
+)
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
@@ -156,6 +192,37 @@ STATIC_FILES_ROOT = os.path.join(BASE_DIR, 'static_files')
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
+
+# WP-201 private artifact aliases live outside MEDIA and have no URL routes.
+# They remain inert until all three request gates are explicitly enabled.
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+    },
+    'knowledge_quarantine': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'OPTIONS': {
+            'location': os.path.join(BASE_DIR, 'var', 'knowledge_quarantine'),
+        },
+    },
+    'knowledge_raw': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'OPTIONS': {
+            'location': os.path.join(BASE_DIR, 'var', 'knowledge_raw'),
+        },
+    },
+    'knowledge_parsed': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'OPTIONS': {
+            'location': os.path.join(BASE_DIR, 'var', 'knowledge_parsed'),
+        },
+    },
+}
+
+KNOWLEDGE_INGESTION_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -374,6 +441,24 @@ LOGGING = {
         },
     },
     'loggers': {
+        # Provider SDK transports can include endpoint paths in INFO records.
+        # Gateway outcomes are persisted through safe codes instead, so SDK
+        # loggers must never propagate raw transport metadata.
+        'httpx': {
+            'handlers': [],
+            'level': 'CRITICAL',
+            'propagate': False,
+        },
+        'openai': {
+            'handlers': [],
+            'level': 'CRITICAL',
+            'propagate': False,
+        },
+        'anthropic': {
+            'handlers': [],
+            'level': 'CRITICAL',
+            'propagate': False,
+        },
         # 其他具体模块的 logger 配置
         'django': {
             'handlers': ['file', 'error_file', 'console'],

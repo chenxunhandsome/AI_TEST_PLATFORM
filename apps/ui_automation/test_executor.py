@@ -444,6 +444,50 @@ def _refresh_current_playwright_page(executor, wait_time=1000):
     }
 
 
+def _maximize_current_playwright_page(executor, wait_time=300):
+    current_page = getattr(executor, 'current_page', None)
+    if current_page is None:
+        return {'success': False, 'error': 'No current page to maximize'}
+
+    is_closed = getattr(current_page, 'is_closed', None)
+    if callable(is_closed) and is_closed():
+        return {'success': False, 'error': 'Current page is closed'}
+
+    try:
+        if hasattr(current_page, 'bring_to_front'):
+            current_page.bring_to_front()
+    except Exception:
+        pass
+
+    maximized_by = 'cdp'
+    try:
+        session = current_page.context.new_cdp_session(current_page)
+        window_info = session.send('Browser.getWindowForTarget')
+        session.send(
+            'Browser.setWindowBounds',
+            {
+                'windowId': window_info['windowId'],
+                'bounds': {'windowState': 'maximized'},
+            },
+        )
+    except Exception:
+        maximized_by = 'viewport'
+        try:
+            current_page.set_viewport_size({'width': 1920, 'height': 1080})
+        except Exception as exc:
+            return {'success': False, 'error': f'Maximize current page failed: {exc}'}
+
+    try:
+        current_page.wait_for_timeout(max(wait_time or 0, 300))
+    except Exception:
+        pass
+
+    return {
+        'success': True,
+        'detail': f'Maximized current page ({maximized_by})',
+    }
+
+
 def _refresh_current_selenium_page(driver, wait_time=1000):
     if driver is None:
         return {'success': False, 'error': '浏览器尚未启动，无法刷新'}
@@ -462,6 +506,22 @@ def _refresh_current_selenium_page(driver, wait_time=1000):
         'success': True,
         'detail': f'已刷新当前页面: {getattr(driver, "current_url", "")}',
     }
+
+
+def _maximize_current_selenium_page(driver, wait_time=300):
+    if driver is None:
+        return {'success': False, 'error': 'Browser is not started'}
+
+    try:
+        driver.maximize_window()
+        if wait_time:
+            time.sleep(max(wait_time, 300) / 1000)
+        return {
+            'success': True,
+            'detail': f'Maximized current page: {getattr(driver, "current_url", "")}',
+        }
+    except Exception as exc:
+        return {'success': False, 'error': f'Maximize current page failed: {exc}'}
 
 
 class TestExecutor:
@@ -1130,6 +1190,13 @@ class TestExecutor:
                     step_result['error'] = refresh_result['error']
                 if refresh_result.get('detail'):
                     step_result['detail'] = refresh_result['detail']
+            elif step_data['action_type'] == 'maximizeWindow':
+                maximize_result = _maximize_current_playwright_page(self, step_data.get('wait_time', 300))
+                step_result['success'] = maximize_result.get('success', False)
+                if maximize_result.get('error'):
+                    step_result['error'] = maximize_result['error']
+                if maximize_result.get('detail'):
+                    step_result['detail'] = maximize_result['detail']
             elif step_data['element']:
                 element = resolve_element_locator_payload(step_data['element'])
                 step_data['element'] = element
@@ -1724,6 +1791,14 @@ class TestExecutor:
                     screenshot_bytes = self.current_page.screenshot(timeout=step_data.get('wait_time') or 5000)
                     step_result['screenshot'] = _to_data_url(screenshot_bytes)
                     step_result['success'] = True
+
+                elif step_data['action_type'] == 'maximizeWindow':
+                    maximize_result = _maximize_current_playwright_page(self, step_data.get('wait_time', 300))
+                    step_result['success'] = maximize_result.get('success', False)
+                    if maximize_result.get('error'):
+                        step_result['error'] = maximize_result['error']
+                    if maximize_result.get('detail'):
+                        step_result['detail'] = maximize_result['detail']
 
                 elif step_data['action_type'] == 'switchTab':
                     # 切换标签页 - 同步版本（无需元素）
@@ -2591,6 +2666,13 @@ class TestExecutor:
                     step_result['error'] = refresh_result['error']
                 if refresh_result.get('detail'):
                     step_result['detail'] = refresh_result['detail']
+            elif step_data['action_type'] == 'maximizeWindow':
+                maximize_result = _maximize_current_selenium_page(driver, step_data.get('wait_time', 300))
+                step_result['success'] = maximize_result.get('success', False)
+                if maximize_result.get('error'):
+                    step_result['error'] = maximize_result['error']
+                if maximize_result.get('detail'):
+                    step_result['detail'] = maximize_result['detail']
             elif step_data['action_type'] == 'scroll':
                 scroll_payload = parse_scroll_action_payload(resolve_variables(step_data.get('input_value') or ''))
                 if scroll_payload:
@@ -3097,6 +3179,14 @@ class TestExecutor:
                     screenshot_bytes = driver.get_screenshot_as_png()
                     step_result['screenshot'] = _to_data_url(screenshot_bytes)
                     step_result['success'] = True
+
+                elif step_data['action_type'] == 'maximizeWindow':
+                    maximize_result = _maximize_current_selenium_page(driver, step_data.get('wait_time', 300))
+                    step_result['success'] = maximize_result.get('success', False)
+                    if maximize_result.get('error'):
+                        step_result['error'] = maximize_result['error']
+                    if maximize_result.get('detail'):
+                        step_result['detail'] = maximize_result['detail']
 
                 elif step_data['action_type'] == 'switchTab':
                     # Selenium 切换标签页逻辑

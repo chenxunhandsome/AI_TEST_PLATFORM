@@ -303,6 +303,22 @@ class SeleniumTestEngine:
         log += f"  - 执行时间: {execution_time}秒"
         return True, log, None
 
+    def _maximize_current_page(self, start_time: float):
+        if self.driver is None:
+            return False, "✗ 当前没有可最大化的页面", None
+
+        try:
+            self.driver.maximize_window()
+            time.sleep(0.3)
+        except Exception as exc:
+            return False, f"✗ 最大化当前页面失败: {exc}", None
+
+        execution_time = round(time.time() - start_time, 2)
+        log = "✓ 最大化当前页面成功\n"
+        log += f"  - 当前页面: {self.driver.current_url}\n"
+        log += f"  - 执行时间: {execution_time}秒"
+        return True, log, None
+
     @staticmethod
     def check_browser_available(browser_type='chrome'):
         """
@@ -1008,6 +1024,9 @@ class SeleniumTestEngine:
 
             elif action_type == 'closeCurrentPage':
                 return self._close_current_page(start_time)
+
+            elif action_type == 'maximizeWindow':
+                return self._maximize_current_page(start_time)
 
             elif action_type == 'refreshCurrentPage':
                 if self.driver is None:

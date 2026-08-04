@@ -12,7 +12,7 @@ from .models import (
     AITestCaseGenerationSkillModule, AITestCaseGenerationSkillTrigger,
     AITestCaseGenerationRecord,
     AICase, AIExecutionRecord,
-    UIPageGraph, UIPageNode, UIPageElement, UIPageEdge
+    UIPageGraph, UIPageNode, UIPageElement, UIPageEdge, ExternalMCPServer
 )
 from django.contrib.auth import get_user_model
 from .project_runtime import normalize_project_global_variables
@@ -1029,6 +1029,40 @@ class AITestCaseGenerationRecordSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
         read_only_fields = ['created_by', 'created_at', 'updated_at']
+
+
+class ExternalMCPServerSerializer(serializers.ModelSerializer):
+    """External MCP server configuration serializer."""
+    project_name = serializers.CharField(source='project.name', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.username', read_only=True)
+
+    class Meta:
+        model = ExternalMCPServer
+        fields = [
+            'id', 'project', 'project_name', 'name', 'description', 'transport',
+            'endpoint_url', 'command', 'args', 'env', 'headers', 'search_tool_name',
+            'tool_arguments_template', 'result_limit', 'timeout_seconds',
+            'max_context_chars', 'include_in_ui_generation', 'is_active',
+            'created_by', 'created_by_name', 'created_at', 'updated_at'
+        ]
+        read_only_fields = ['created_by', 'created_at', 'updated_at']
+
+    def validate(self, attrs):
+        transport = attrs.get('transport') or getattr(self.instance, 'transport', 'streamable_http')
+        endpoint_url = attrs.get('endpoint_url')
+        command = attrs.get('command')
+        if self.instance:
+            endpoint_url = endpoint_url if endpoint_url is not None else self.instance.endpoint_url
+            command = command if command is not None else self.instance.command
+        if transport in {'streamable_http', 'sse', 'http_jsonrpc'} and not endpoint_url:
+            raise serializers.ValidationError({'endpoint_url': 'endpoint_url is required for remote MCP transports.'})
+        if transport == 'stdio' and not command:
+            raise serializers.ValidationError({'command': 'command is required for stdio MCP transport.'})
+        return attrs
+
+    def create(self, validated_data):
+        validated_data['created_by'] = self.context['request'].user
+        return super().create(validated_data)
 
 
 class LocalRunnerSerializer(serializers.ModelSerializer):

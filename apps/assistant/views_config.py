@@ -5,6 +5,13 @@ from rest_framework.permissions import IsAuthenticated
 from .models import DifyConfig
 from .serializers import DifyConfigSerializer
 import requests
+from apps.ai_orchestration.contracts import AIErrorCode
+from apps.ai_orchestration.legacy_facade import (
+    LegacyFacadeError,
+    dify_v2_enabled,
+    dispatch_dify,
+    safe_connection_payload,
+)
 
 
 class DifyConfigViewSet(viewsets.ModelViewSet):
@@ -12,18 +19,19 @@ class DifyConfigViewSet(viewsets.ModelViewSet):
     queryset = DifyConfig.objects.all()
     serializer_class = DifyConfigSerializer
     permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if dify_v2_enabled():
+            queryset = queryset.defer('api_key', 'api_url')
+        return queryset
     
     def list(self, request):
         """获取激活的配置"""
-        active_config = DifyConfig.get_active_config()
+        active_config = self.get_queryset().filter(is_active=True).first()
         if active_config:
             serializer = self.get_serializer(active_config)
-            # 返回时隐藏完整的API key，只显示部分
-            data = serializer.data
-            if 'api_key' in data and data['api_key']:
-                data['api_key_masked'] = data['api_key'][:8] + '****'
-                del data['api_key']
-            return Response(data)
+            return Response(serializer.data)
         return Response({'message': '未找到激活的配置'}, status=status.HTTP_404_NOT_FOUND)
     
     def create(self, request):
@@ -57,6 +65,40 @@ class DifyConfigViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'])
     def test_connection(self, request):
         """测试Dify API连接"""
+        if dify_v2_enabled():
+            config_id = request.data.get('config_id')
+            if not config_id:
+                return Response(safe_connection_payload(
+                    capability='chat_messages', status='unavailable',
+                    code=AIErrorCode.INVALID_REQUEST.value,
+                ), status=status.HTTP_400_BAD_REQUEST)
+            try:
+                config = self.get_queryset().get(pk=config_id)
+                dispatch = dispatch_dify(
+                    operation='connection_test',
+                    config=config,
+                    actor=request.user,
+                    payload={'capability': 'chat_messages'},
+                )
+                result = dispatch.result
+                return Response(safe_connection_payload(
+                    capability='chat_messages', status=result.status,
+                    code=result.code, trace_uid=result.trace_uid,
+                ))
+            except DifyConfig.DoesNotExist:
+                return Response(safe_connection_payload(
+                    capability='chat_messages', status='unavailable',
+                    code=AIErrorCode.CONFIGURATION_INVALID.value,
+                ), status=status.HTTP_404_NOT_FOUND)
+            except LegacyFacadeError as exc:
+                return Response(
+                    safe_connection_payload(
+                        capability='chat_messages', status='unavailable',
+                        code=exc.code.value,
+                    ),
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
         api_url = request.data.get('api_url')
         api_key = request.data.get('api_key')
         
@@ -91,21 +133,23 @@ class DifyConfigViewSet(viewsets.ModelViewSet):
             )
             
             if response.status_code == 200:
-                return Response({'message': '连接成功！', 'success': True})
+                return Response(safe_connection_payload(
+                    capability='chat_messages', status='available',
+                    code='connection_succeeded',
+                ))
             else:
-                return Response({
-                    'error': f'连接失败: {response.status_code}',
-                    'detail': response.text,
-                    'success': False
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return Response(safe_connection_payload(
+                    capability='chat_messages', status='unavailable',
+                    code=AIErrorCode.PROVIDER_UNAVAILABLE.value,
+                ), status=status.HTTP_400_BAD_REQUEST)
                 
         except requests.exceptions.Timeout:
-            return Response({
-                'error': '连接超时，请检查API URL是否正确',
-                'success': False
-            }, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({
-                'error': f'连接错误: {str(e)}',
-                'success': False
-            }, status=status.HTTP_400_BAD_REQUEST)
+            return Response(safe_connection_payload(
+                capability='chat_messages', status='unavailable',
+                code=AIErrorCode.PROVIDER_TIMEOUT_UNKNOWN.value,
+            ), status=status.HTTP_408_REQUEST_TIMEOUT)
+        except requests.exceptions.RequestException:
+            return Response(safe_connection_payload(
+                capability='chat_messages', status='unavailable',
+                code=AIErrorCode.PROVIDER_CONNECT_FAILED.value,
+            ), status=status.HTTP_400_BAD_REQUEST)

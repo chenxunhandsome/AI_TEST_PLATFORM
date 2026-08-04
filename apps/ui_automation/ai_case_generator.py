@@ -14,18 +14,28 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
+from apps.ai_orchestration.contracts import AIErrorCode, LegacyCallerID
+from apps.ai_orchestration.legacy_facade import (
+    LegacyFacadeError,
+    dispatch_gateway_caller,
+    gateway_v2_enabled,
+)
 from apps.requirement_analysis.models import AIModelConfig
 from .group_paths import normalize_group_path
 from .models import Element
 
 logger = logging.getLogger(__name__)
 
+
+class GovernedStructuredJSON(str):
+    """Marker proving JSON came from the Gateway strict structured-output path."""
+
 MAX_SOURCE_FILE_SIZE = 10 * 1024 * 1024
 SUPPORTED_SOURCE_EXTENSIONS = {'.txt', '.md', '.json', '.csv', '.xlsx', '.xmind'}
 SUPPORTED_ACTION_TYPES = {
     'click', 'doubleClick', 'fill', 'fillAndEnter', 'getText', 'waitFor', 'hover', 'scroll',
     'drag', 'screenshot', 'assert', 'wait', 'switchTab', 'refreshCurrentPage',
-    'closeCurrentPage',
+    'closeCurrentPage', 'maximizeWindow',
 }
 SUPPORTED_ASSERT_TYPES = {'textContains', 'textEquals', 'isVisible', 'exists', 'hasAttribute'}
 ELEMENT_ACTION_TYPES = {
@@ -87,9 +97,9 @@ DEFAULT_UI_GENERATION_SKILL = """
 7. 必须完整覆盖自然语言用例中的全部步骤，不允许因为流程较长而提前结束。
 
 步骤与元素规则：
-1. action_type 只能使用 click、fill、fillAndEnter、getText、waitFor、hover、scroll、drag、screenshot、assert、wait、switchTab、refreshCurrentPage、closeCurrentPage。
+1. action_type 只能使用 click、fill、fillAndEnter、getText、waitFor、hover、scroll、drag、screenshot、assert、wait、switchTab、refreshCurrentPage、closeCurrentPage、maximizeWindow。
 2. click/fill/fillAndEnter/getText/waitFor/hover/scroll/drag/assert 原则上必须提供 element。
-3. wait、switchTab、screenshot、refreshCurrentPage、closeCurrentPage 不需要 element。
+3. wait、switchTab、screenshot、refreshCurrentPage、closeCurrentPage、maximizeWindow 不需要 element。
 4. element 必须包含 name、description、element_type、page、component_name、group_path、locator_strategy、locator_value、backup_locators、wait_timeout、is_unique、is_visible、is_enabled、force_action。
 5. 优先复用已有元素上下文中的定位策略和定位值；没有已有元素时，生成稳定 XPath、CSS 或 text 定位器。
 6. 不允许输出空 locator_value，不允许编造明显不可用的定位器。
@@ -525,10 +535,21 @@ def tabular_rows_to_case_text(rows, sheet_name=''):
     return format_tabular_cases_as_text(cases)
 
 
-def get_generation_model_config(config_id=None):
+def get_generation_model_config(config_id=None, caller=LegacyCallerID.UI_CASE_GENERATION):
+    use_v2 = gateway_v2_enabled(caller)
     if config_id:
-        return AIModelConfig.objects.filter(id=config_id, is_active=True).first()
+        queryset = AIModelConfig.objects.filter(id=config_id, is_active=True)
+        if use_v2:
+            queryset = queryset.defer('api_key', 'base_url', 'model_name')
+        return queryset.first()
     queryset = AIModelConfig.objects.filter(is_active=True)
+    if use_v2:
+        return (
+            queryset.defer('api_key', 'base_url', 'model_name')
+            .filter(role='writer')
+            .order_by('-updated_at')
+            .first()
+        )
     return (
         queryset.filter(role='browser_use_text').order_by('-updated_at').first()
         or queryset.filter(role='writer').order_by('-updated_at').first()
@@ -536,9 +557,13 @@ def get_generation_model_config(config_id=None):
 
 
 def build_existing_element_context(project, limit=200):
-    elements = Element.objects.filter(project=project).select_related('locator_strategy').order_by(
-        '-is_unique', 'validation_status', 'page', 'name'
-    )[:limit]
+    elements = (
+        Element.objects.filter(project=project)
+        .exclude(group__parent_group__name='页面图谱自动同步')
+        .exclude(group__name='页面图谱自动同步')
+        .select_related('locator_strategy')
+        .order_by('-is_unique', 'validation_status', 'page', 'name')[:limit]
+    )
     lines = []
     for element in elements:
         strategy = element.locator_strategy.name if element.locator_strategy else ''
@@ -1332,7 +1357,16 @@ def ensure_builtin_generation_skill_modules():
         logger.warning('Failed to ensure builtin AI generation skill modules: %s', exc)
 
 
-def generate_ui_test_case_manifest(project, source_text, skill_content='', model_config=None, use_ai=True):
+def generate_ui_test_case_manifest(
+    project,
+    source_text,
+    skill_content='',
+    model_config=None,
+    use_ai=True,
+    mcp_context='',
+    actor=None,
+    canonical_project_uid=None,
+):
     warnings = []
     source_text = str(source_text or '').strip()
     if not source_text:
@@ -1359,12 +1393,17 @@ def generate_ui_test_case_manifest(project, source_text, skill_content='', model
                 model_config,
                 page_graph_context=page_graph_context,
                 page_graph_route_context=page_graph_route_context,
+                mcp_context=mcp_context,
+                actor=actor,
+                canonical_project_uid=canonical_project_uid,
             )
             manifest = normalize_manifest(project, extract_json_payload(raw))
             warnings.extend(enforce_generation_business_rules(project, manifest, source_text))
             warnings.extend(validate_manifest_against_page_graph_plan(manifest, page_graph_route_plan))
             warnings.extend(validate_manifest_quality(manifest))
             return manifest, warnings, 'ai'
+        except LegacyFacadeError:
+            raise
         except Exception as exc:
             logger.warning('AI UI test case generation failed, fallback to heuristic parser: %s', exc, exc_info=True)
             warnings.append(f'AI生成失败，已使用规则解析兜底: {exc}')
@@ -1393,7 +1432,32 @@ def call_openai_compatible_model(
     model_config,
     page_graph_context=None,
     page_graph_route_context=None,
+    mcp_context='',
+    actor=None,
+    canonical_project_uid=None,
 ):
+    dispatch = dispatch_gateway_caller(
+        caller=LegacyCallerID.UI_CASE_GENERATION,
+        operation='generate_manifest',
+        config=model_config,
+        actor=actor,
+        payload={
+            'source_text': str(source_text or ''),
+            'skill_content': str(skill_content or ''),
+            'page_graph_context': str(page_graph_context or ''),
+            'page_graph_route_context': str(page_graph_route_context or ''),
+            'mcp_context': str(mcp_context or ''),
+        },
+        expected_project_uid=canonical_project_uid,
+    )
+    if not dispatch.use_legacy:
+        output = dispatch.result.output
+        if type(output) is dict:
+            return GovernedStructuredJSON(
+                json.dumps(output, ensure_ascii=False, separators=(',', ':'))
+            )
+        raise LegacyFacadeError(AIErrorCode.SCHEMA_INVALID)
+
     base_url = (model_config.base_url or '').rstrip('/')
     if not base_url:
         raise ValidationError('AI模型配置缺少 base_url')
@@ -1411,7 +1475,18 @@ def call_openai_compatible_model(
         page_graph_route_context = format_page_graph_route_generation_context(
             build_page_graph_route_generation_plan(project, source_text)
         )
+    mcp_context = str(mcp_context or '').strip()
+    mcp_prompt_context = (
+        'External MCP knowledge base context:\n'
+        f'{mcp_context or "No external MCP knowledge context was retrieved for this generation."}\n\n'
+        'MCP usage rules:\n'
+        '1. First understand the test case business intent, field rules, test data, prerequisites, and expected assertions from the MCP context when it is available.\n'
+        '2. Then use the page graph route plan to generate concrete UI operation steps and stable locators.\n'
+        '3. If MCP knowledge conflicts with page graph locators, keep the page graph locators and use MCP only for business semantics and assertions.\n'
+        '4. Do not invent selectors, business rules, or assertions that are not present in the original test case, MCP context, page graph, or existing element library.\n'
+    )
     user_prompt = f"""
+{mcp_prompt_context}
 预构建页面图谱上下文:
 {page_graph_context or '暂无可用页面图谱；如需更准确定位，请先在页面图谱中爬取被测系统。'}
 
@@ -1429,7 +1504,7 @@ def call_openai_compatible_model(
 项目基础URL: {project.base_url}
 
 相关页面图谱:
-{build_page_graph_generation_context(project, source_text) or '暂无已完成页面图谱；如需更准确定位，请先在页面图谱中爬取被测系统。'}
+{page_graph_context or '暂无已完成页面图谱；如需更准确定位，请先在页面图谱中爬取被测系统。'}
 
 可复用的已有元素:
 {build_existing_element_context(project) or '暂无已有元素，请根据用例文本生成稳定定位器。'}
@@ -1515,6 +1590,15 @@ def is_length_limited_finish(finish_reason):
 
 
 def extract_json_payload(raw_text):
+    if isinstance(raw_text, GovernedStructuredJSON):
+        try:
+            parsed = json.loads(str(raw_text))
+        except json.JSONDecodeError:
+            raise LegacyFacadeError(AIErrorCode.SCHEMA_INVALID) from None
+        if type(parsed) is not dict:
+            raise LegacyFacadeError(AIErrorCode.SCHEMA_INVALID)
+        return parsed
+
     text = str(raw_text or '').strip()
     fenced = re.search(r'```(?:json)?\s*(.*?)```', text, flags=re.S | re.I)
     if fenced:
@@ -2063,6 +2147,8 @@ def infer_action_type(text):
         return 'refreshCurrentPage'
     if any(word in text for word in ['关闭当前']):
         return 'closeCurrentPage'
+    if any(word in text for word in ['最大化', '全屏']) or 'maximize' in lowered or 'full screen' in lowered:
+        return 'maximizeWindow'
     return 'click'
 
 
@@ -3206,7 +3292,13 @@ def validate_manifest_quality(manifest):
     return warnings
 
 
-def optimize_skill_with_ai(current_skill, instruction, model_config=None):
+def optimize_skill_with_ai(
+    current_skill,
+    instruction,
+    model_config=None,
+    actor=None,
+    canonical_project_uid=None,
+):
     current_skill = str(current_skill or DEFAULT_UI_GENERATION_SKILL).strip()
     instruction = str(instruction or '').strip()
     if not instruction:
@@ -3214,6 +3306,23 @@ def optimize_skill_with_ai(current_skill, instruction, model_config=None):
     if not model_config:
         return heuristic_optimize_skill(current_skill, instruction), ['未配置AI模型，已将优化要求追加到Skill']
     try:
+        dispatch = dispatch_gateway_caller(
+            caller=LegacyCallerID.UI_SKILL_OPTIMIZATION,
+            operation='optimize_skill',
+            config=model_config,
+            actor=actor,
+            payload={
+                'current_skill': current_skill,
+                'instruction': instruction,
+            },
+            expected_project_uid=canonical_project_uid,
+        )
+        if not dispatch.use_legacy:
+            output = dispatch.result.output
+            if type(output) is not str or not output.strip():
+                raise LegacyFacadeError(AIErrorCode.SCHEMA_INVALID)
+            return output.strip(), []
+
         base_url = (model_config.base_url or '').rstrip('/')
         if not base_url:
             raise ValidationError('AI模型未配置base_url')
@@ -3254,6 +3363,8 @@ def optimize_skill_with_ai(current_skill, instruction, model_config=None):
             raise ValidationError(f'AI模型调用失败: {response.status_code} {response.text[:1000]}')
         data = response.json()
         return data['choices'][0]['message']['content'].strip(), []
+    except LegacyFacadeError:
+        raise
     except Exception as exc:
         logger.warning('AI skill optimization failed, fallback to heuristic mode: %s', exc, exc_info=True)
         return heuristic_optimize_skill(current_skill, instruction), [f'AI优化失败，已使用规则兜底: {exc}']

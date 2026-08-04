@@ -3,6 +3,12 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.shortcuts import render
 import requests
+from apps.ai_orchestration.legacy_facade import (
+    LegacyFacadeError,
+    dify_v2_enabled,
+    dispatch_dify,
+    safe_error_payload,
+)
 from .models import AssistantSession, AssistantMessage, ChatMessage, DifyConfig
 from .serializers import (
     AssistantSessionSerializer, 
@@ -76,7 +82,10 @@ class ChatViewSet(viewsets.ViewSet):
             )
         
         # 获取Dify配置
-        dify_config = DifyConfig.get_active_config()
+        dify_configs = DifyConfig.objects.filter(is_active=True)
+        if dify_v2_enabled():
+            dify_configs = dify_configs.defer('api_key', 'api_url')
+        dify_config = dify_configs.first()
         if not dify_config:
             return Response(
                 {'error': '未配置Dify API，请先在配置中心配置'},
@@ -92,6 +101,41 @@ class ChatViewSet(viewsets.ViewSet):
         )
         
         try:
+            dispatch = dispatch_dify(
+                operation='send_message',
+                config=dify_config,
+                actor=request.user,
+                payload={
+                    'query': message,
+                    'user_id': str(request.user.id),
+                    'conversation_id': session.conversation_id,
+                },
+            )
+            if not dispatch.use_legacy:
+                output = dispatch.result.output
+                if type(output) is not dict or type(output.get('answer')) is not str:
+                    raise LegacyFacadeError('schema_invalid')
+                conversation_id = output.get('conversation_id')
+                message_id = output.get('message_id')
+                if conversation_id and not session.conversation_id:
+                    session.conversation_id = str(conversation_id)
+                    session.save(update_fields=['conversation_id', 'updated_at'])
+                assistant_message = ChatMessage.objects.create(
+                    session=session,
+                    role='assistant',
+                    content=output['answer'],
+                    conversation_id=str(conversation_id) if conversation_id else None,
+                    message_id=str(message_id) if message_id else None,
+                )
+                return Response({
+                    'user_message': ChatMessageSerializer(user_message).data,
+                    'assistant_message': ChatMessageSerializer(assistant_message).data,
+                    'conversation_id': conversation_id,
+                    'trace_uid': (
+                        str(dispatch.result.trace_uid) if dispatch.result.trace_uid else None
+                    ),
+                })
+
             # 调用Dify API
             headers = {
                 'Authorization': f'Bearer {dify_config.api_key}',
@@ -143,17 +187,24 @@ class ChatViewSet(viewsets.ViewSet):
                 })
             else:
                 return Response({
-                    'error': f'Dify API错误: {response.status_code}',
-                    'detail': response.text
+                    'success': False,
+                    'status': 'unavailable',
+                    'code': 'provider_unavailable',
                 }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
                 
+        except LegacyFacadeError as exc:
+            return Response(safe_error_payload(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except requests.exceptions.Timeout:
             return Response({
-                'error': 'API请求超时'
+                'success': False,
+                'status': 'unavailable',
+                'code': 'provider_timeout_unknown',
             }, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
+        except requests.exceptions.RequestException:
             return Response({
-                'error': f'API请求失败: {str(e)}'
+                'success': False,
+                'status': 'unavailable',
+                'code': 'provider_connect_failed',
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 

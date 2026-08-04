@@ -1,0 +1,112 @@
+{
+  "schema_version": "wp202-retrieval-contracts-golden/1.0",
+  "point_identity": {
+    "chunk_uid": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "point_id": "ba7816bf-8f01-8fea-8141-40de5dae2223"
+  },
+  "lexical_exact": {
+    "text": "PAY-123 退款",
+    "tokens": [
+      "i:pay-123",
+      "w:pay",
+      "w:123",
+      "c1:退",
+      "c1:款",
+      "c2:退款"
+    ],
+    "indices": [
+      895804664,
+      2177134174,
+      2845121992,
+      2935296318,
+      3299959888,
+      3855253384
+    ],
+    "snapshot_canonical_utf8": "{\"document_count\":1,\"document_length_sum\":6,\"encoder_version\":\"lexical-v1\",\"index_document_frequency\":[[895804664,1],[2177134174,1],[2845121992,1],[2935296318,1],[3299959888,1],[3855253384,1]],\"schema_version\":\"lexical-idf-snapshot/1.0\"}",
+    "snapshot_sha256": "88cece6b941d2cb62f0b7ffabf7fd3f6cc2aaa57354a0f6aa2d53ff3091fcf40",
+    "document_weight": 1.0,
+    "query_weight": 0.28768208622932434,
+    "query_weight_binary32_le": "114b933e"
+  },
+  "lexical_collision": {
+    "tokens": [
+      "collision:a",
+      "collision:b"
+    ],
+    "weights": [
+      1.0000000010000001,
+      1.0000001190000001
+    ],
+    "injected_index": 424242,
+    "binary64_fsum": 2.0000001200000002,
+    "merged_binary32": 2.000000238418579,
+    "merged_binary32_le": "01000040",
+    "collision_count": 1
+  },
+  "compatibility": {
+    "model_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+    "compatibility_hash": "27af61021808c15cc1e7a41292620e46a7b9392dca92ec72cd48611f6b8b014b",
+    "build_number": 1,
+    "physical_name": "testhub_knowledge_27af61021808c15cc1e7a41292620e46a7b9392dca92ec72cd48611f6b8b014b_b000001"
+  },
+  "acl": {
+    "project_uid": "01890f9e-4c7b-7cc2-98c4-dc0c0c07398f",
+    "user_identifier": "corp:test-user",
+    "user_principal_sha256": "3c86bd04aab6761f2a1c3c31ace6f3d8e766c259629f8afcb29da89c5f3d1b01",
+    "project_principal_sha256": "66adad4313b26654a96bd25d04ccc4d7246bd5ec460d2386e83e0cd69fe32d5d",
+    "everyone_principal_sha256": "e9fc1adaddcb29ea7b9853a450366a96f7a1ffaec7fb4423fd89dcf31993c1bd",
+    "mandatory_filter_sha256": "6ab425972f6a586e050da8aa4825409c2f917ac9baa16a77c036b3c4f9c2d297"
+  },
+  "point_payload": {
+    "body": {
+      "collection_compatibility_hash": "27af61021808c15cc1e7a41292620e46a7b9392dca92ec72cd48611f6b8b014b",
+      "project_uid": "01890f9e-4c7b-7cc2-98c4-dc0c0c07398f",
+      "source_uid": "01890f9e-4c7c-7cc2-98c4-dc0c0c07398f",
+      "artifact_uid": "01890f9e-4c7d-7cc2-98c4-dc0c0c07398f",
+      "revision_uid": "01890f9e-4c7e-7cc2-98c4-dc0c0c07398f",
+      "chunk_uid": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "parent_chunk_uid": null,
+      "source_type": "upload",
+      "artifact_kind": "document",
+      "artifact_status": "active",
+      "chunk_kind": "leaf",
+      "revision_number": 1,
+      "ordinal": 1,
+      "title": "Synthetic refund rule",
+      "structural_path": "/document:0:root/paragraph:1:PAY-123",
+      "text": "PAY-123 退款",
+      "language": "zh-CN",
+      "derived": false,
+      "source_text_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "search_text_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "remote_updated_at": "2026-08-03T06:00:00Z",
+      "is_current": true,
+      "projection_state": "ready",
+      "acl_mode": "project",
+      "acl_hash": "6666666666666666666666666666666666666666666666666666666666666666",
+      "acl_allow_hashes": [],
+      "acl_deny_hashes": [],
+      "dense_model_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+      "dense_vector_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "idf_snapshot_sha256": "88cece6b941d2cb62f0b7ffabf7fd3f6cc2aaa57354a0f6aa2d53ff3091fcf40",
+      "sparse_vector_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    "point_projection_sha256": "c562bbd5691cdec8d4d54d7b40e7f577b44e39dc9d5ac29e4800a52f909dbfd5"
+  },
+  "rrf": {
+    "dense": [
+      ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0.9],
+      ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 0.8]
+    ],
+    "lexical": [
+      ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 0.95],
+      ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0.85],
+      ["cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", 0.5]
+    ],
+    "expected": [
+      ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, 2, 0.03252247488101534, 1],
+      ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 2, 1, 0.03252247488101534, 1],
+      ["cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", null, 3, 0.015873015873015872, 3]
+    ]
+  }
+}

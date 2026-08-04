@@ -21,6 +21,16 @@ import uuid
 import subprocess
 from datetime import datetime, timedelta
 
+from apps.ai_orchestration.contracts import AIErrorCode, LegacyCallerID
+from apps.ai_orchestration.legacy_facade import (
+    LegacyFacadeError,
+    dispatch_gateway_caller,
+    gateway_v2_enabled,
+    safe_connection_payload,
+    safe_error_payload,
+    sanitize_api_context,
+    sanitize_url_for_ai,
+)
 from .models import (
     ApiProject, ApiCollection, ApiRequest, Environment,
     RequestHistory, TestSuite, TestExecution, TestSuiteRequest,
@@ -52,6 +62,50 @@ from .serializers import (
 )
 
 User = get_user_model()
+
+API_AI_CALLER_BY_ROLE = {
+    'doc_extractor': LegacyCallerID.API_DOCUMENT_EXTRACTOR,
+    'naming': LegacyCallerID.API_NAMING,
+    'mock_data': LegacyCallerID.API_MOCK_DATA,
+    'description': LegacyCallerID.API_DESCRIPTION,
+}
+
+
+def _api_ai_configs(*, role=None, user=None):
+    queryset = AIServiceConfig.objects.all()
+    if role is not None:
+        queryset = queryset.filter(role=role)
+    if user is not None:
+        queryset = queryset.filter(created_by=user)
+    callers = (
+        (API_AI_CALLER_BY_ROLE[role],)
+        if role in API_AI_CALLER_BY_ROLE
+        else tuple(API_AI_CALLER_BY_ROLE.values())
+    )
+    if any(gateway_v2_enabled(caller) for caller in callers):
+        queryset = queryset.defer('api_key', 'base_url', 'model_name')
+    return queryset
+
+
+def _facade_api_response(error):
+    return Response(safe_error_payload(error), status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+def _fixed_ai_error(code, http_status=status.HTTP_500_INTERNAL_SERVER_ERROR):
+    return Response({
+        'success': False,
+        'status': 'unavailable',
+        'code': code.value if isinstance(code, AIErrorCode) else str(code),
+    }, status=http_status)
+
+
+def _api_request_accessible(api_request, user):
+    if api_request.created_by_id == user.pk:
+        return True
+    project = getattr(getattr(api_request, 'collection', None), 'project', None)
+    if project is None:
+        return False
+    return project.owner_id == user.pk or project.members.filter(pk=user.pk).exists()
 
 
 from rest_framework.pagination import PageNumberPagination
@@ -2404,21 +2458,45 @@ class AIServiceConfigViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        return AIServiceConfig.objects.filter(created_by=user)
+        return _api_ai_configs(user=user)
 
     @action(detail=False, methods=['post'])
     def test_connection(self, request):
         """测试AI服务连接"""
         config_id = request.data.get('config_id')
         if not config_id:
-            return Response({'error': '请提供配置ID'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(safe_connection_payload(
+                capability='structured_generation', status='unavailable',
+                code=AIErrorCode.INVALID_REQUEST.value,
+            ), status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            config = AIServiceConfig.objects.get(id=config_id, created_by=request.user)
+            config = _api_ai_configs(user=request.user).get(id=config_id)
         except AIServiceConfig.DoesNotExist:
-            return Response({'error': '配置不存在'}, status=status.HTTP_404_NOT_FOUND)
+            return Response(safe_connection_payload(
+                capability='structured_generation', status='unavailable',
+                code=AIErrorCode.CONFIGURATION_INVALID.value,
+            ), status=status.HTTP_404_NOT_FOUND)
 
         try:
+            caller = API_AI_CALLER_BY_ROLE.get(config.role)
+            if caller is None:
+                raise LegacyFacadeError(AIErrorCode.CONFIGURATION_INVALID)
+            dispatch = dispatch_gateway_caller(
+                caller=caller,
+                operation='connection_test',
+                config=config,
+                actor=request.user,
+                payload={'capability': 'structured_generation'},
+                expected_project_uid=getattr(getattr(config, 'project', None), 'uid', None),
+            )
+            if not dispatch.use_legacy:
+                result = dispatch.result
+                return Response(safe_connection_payload(
+                    capability='structured_generation', status=result.status,
+                    code=result.code, trace_uid=result.trace_uid,
+                ))
+
             headers = {
                 'Authorization': f'Bearer {config.api_key}',
                 'Content-Type': 'application/json'
@@ -2438,19 +2516,36 @@ class AIServiceConfigViewSet(viewsets.ModelViewSet):
             )
 
             if response.status_code == 200:
-                return Response({'message': '连接测试成功', 'status': 'success'})
+                return Response(safe_connection_payload(
+                    capability='structured_generation', status='available',
+                    code='connection_succeeded',
+                ))
             else:
-                return Response({
-                    'error': f'连接测试失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return Response(safe_connection_payload(
+                    capability='structured_generation', status='unavailable',
+                    code='provider_unavailable',
+                ), status=status.HTTP_400_BAD_REQUEST)
 
+        except LegacyFacadeError as exc:
+            return Response(safe_connection_payload(
+                capability='structured_generation', status='unavailable',
+                code=exc.code.value,
+            ), status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except requests.exceptions.Timeout:
-            return Response({'error': '连接超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'连接失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response(safe_connection_payload(
+                capability='structured_generation', status='unavailable',
+                code=AIErrorCode.PROVIDER_TIMEOUT_UNKNOWN.value,
+            ), status=status.HTTP_408_REQUEST_TIMEOUT)
+        except requests.exceptions.RequestException:
+            return Response(safe_connection_payload(
+                capability='structured_generation', status='unavailable',
+                code=AIErrorCode.PROVIDER_CONNECT_FAILED.value,
+            ), status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except Exception:
+            return Response(safe_connection_payload(
+                capability='structured_generation', status='unavailable',
+                code=AIErrorCode.INTERNAL_ERROR.value,
+            ), status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
     @action(detail=False, methods=['post'])
     def complete_parameter_descriptions(self, request):
@@ -2463,15 +2558,49 @@ class AIServiceConfigViewSet(viewsets.ModelViewSet):
             api_request = ApiRequest.objects.get(id=request_id)
         except ApiRequest.DoesNotExist:
             return Response({'error': '请求不存在'}, status=status.HTTP_404_NOT_FOUND)
+        if not _api_request_accessible(api_request, request.user):
+            return Response({'error': '请求不存在'}, status=status.HTTP_404_NOT_FOUND)
 
         try:
-            config = AIServiceConfig.objects.filter(
-                role='description',
-                is_active=True
+            config = _api_ai_configs(role='description', user=request.user).filter(
+                is_active=True,
             ).first()
 
             if not config:
                 return Response({'error': '未找到可用的参数描述补全AI配置'}, status=status.HTTP_400_BAD_REQUEST)
+
+            dispatch = dispatch_gateway_caller(
+                caller=LegacyCallerID.API_DESCRIPTION,
+                operation='complete_parameter_descriptions',
+                config=config,
+                actor=request.user,
+                payload={
+                    'request': {
+                        'name': api_request.name,
+                        'description': api_request.description,
+                        'method': api_request.method,
+                        'url': sanitize_url_for_ai(api_request.url),
+                        **sanitize_api_context(
+                            headers=api_request.headers,
+                            params=api_request.params,
+                            body=api_request.body,
+                        ),
+                    },
+                },
+                expected_project_uid=request.data.get('project_uid'),
+            )
+            if not dispatch.use_legacy:
+                output = dispatch.result.output
+                if type(output) is not dict:
+                    raise LegacyFacadeError(AIErrorCode.SCHEMA_INVALID)
+                return Response({
+                    'descriptions': output,
+                    'run_uid': str(dispatch.result.run_uid) if dispatch.result.run_uid else None,
+                    'invocation_uid': (
+                        str(dispatch.result.invocation_uid)
+                        if dispatch.result.invocation_uid else None
+                    ),
+                })
 
             headers = {
                 'Authorization': f'Bearer {config.api_key}',
@@ -2545,19 +2674,18 @@ URL参数:
                     descriptions = json.loads(content)
                     return Response({'descriptions': descriptions})
                 except json.JSONDecodeError:
-                    return Response({'descriptions': {}, 'raw_content': content})
+                    return _fixed_ai_error(AIErrorCode.SCHEMA_INVALID, status.HTTP_400_BAD_REQUEST)
             else:
-                return Response({
-                    'error': f'AI服务调用失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return _fixed_ai_error(AIErrorCode.PROVIDER_UNAVAILABLE, status.HTTP_400_BAD_REQUEST)
 
+        except LegacyFacadeError as exc:
+            return _facade_api_response(exc)
         except requests.exceptions.Timeout:
-            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return _fixed_ai_error(AIErrorCode.PROVIDER_TIMEOUT_UNKNOWN, status.HTTP_408_REQUEST_TIMEOUT)
+        except requests.exceptions.RequestException:
+            return _fixed_ai_error(AIErrorCode.PROVIDER_CONNECT_FAILED)
+        except Exception:
+            return _fixed_ai_error(AIErrorCode.INTERNAL_ERROR)
 
     @action(detail=False, methods=['post'])
     def generate_mock_data(self, request):
@@ -2568,13 +2696,36 @@ URL参数:
             return Response({'error': '请提供数据结构定义'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            config = AIServiceConfig.objects.filter(
-                role='mock_data',
-                is_active=True
+            config = _api_ai_configs(role='mock_data', user=request.user).filter(
+                is_active=True,
             ).first()
 
             if not config:
                 return Response({'error': '未找到可用的模拟数据生成AI配置'}, status=status.HTTP_400_BAD_REQUEST)
+
+            dispatch = dispatch_gateway_caller(
+                caller=LegacyCallerID.API_MOCK_DATA,
+                operation='generate_mock_data',
+                config=config,
+                actor=request.user,
+                payload={
+                    'schema': sanitize_api_context(body=schema)['body'],
+                    'count': count,
+                },
+                expected_project_uid=request.data.get('project_uid'),
+            )
+            if not dispatch.use_legacy:
+                output = dispatch.result.output
+                if type(output) is not list:
+                    raise LegacyFacadeError(AIErrorCode.SCHEMA_INVALID)
+                return Response({
+                    'data': output,
+                    'run_uid': str(dispatch.result.run_uid) if dispatch.result.run_uid else None,
+                    'invocation_uid': (
+                        str(dispatch.result.invocation_uid)
+                        if dispatch.result.invocation_uid else None
+                    ),
+                })
 
             headers = {
                 'Authorization': f'Bearer {config.api_key}',
@@ -2617,19 +2768,18 @@ URL参数:
                     mock_data = json.loads(content)
                     return Response({'data': mock_data})
                 except json.JSONDecodeError:
-                    return Response({'data': [], 'raw_content': content})
+                    return _fixed_ai_error(AIErrorCode.SCHEMA_INVALID, status.HTTP_400_BAD_REQUEST)
             else:
-                return Response({
-                    'error': f'AI服务调用失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return _fixed_ai_error(AIErrorCode.PROVIDER_UNAVAILABLE, status.HTTP_400_BAD_REQUEST)
 
+        except LegacyFacadeError as exc:
+            return _facade_api_response(exc)
         except requests.exceptions.Timeout:
-            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return _fixed_ai_error(AIErrorCode.PROVIDER_TIMEOUT_UNKNOWN, status.HTTP_408_REQUEST_TIMEOUT)
+        except requests.exceptions.RequestException:
+            return _fixed_ai_error(AIErrorCode.PROVIDER_CONNECT_FAILED)
+        except Exception:
+            return _fixed_ai_error(AIErrorCode.INTERNAL_ERROR)
 
     @action(detail=False, methods=['post'])
     def normalize_parameter_names(self, request):
@@ -2639,13 +2789,35 @@ URL参数:
             return Response({'error': '请提供参数列表'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            config = AIServiceConfig.objects.filter(
-                role='naming',
-                is_active=True
+            config = _api_ai_configs(role='naming', user=request.user).filter(
+                is_active=True,
             ).first()
 
             if not config:
                 return Response({'error': '未找到可用的参数命名规范化AI配置'}, status=status.HTTP_400_BAD_REQUEST)
+
+            dispatch = dispatch_gateway_caller(
+                caller=LegacyCallerID.API_NAMING,
+                operation='normalize_parameter_names',
+                config=config,
+                actor=request.user,
+                payload={
+                    'parameters': sanitize_api_context(body=parameters)['body'],
+                },
+                expected_project_uid=request.data.get('project_uid'),
+            )
+            if not dispatch.use_legacy:
+                output = dispatch.result.output
+                if type(output) is not list:
+                    raise LegacyFacadeError(AIErrorCode.SCHEMA_INVALID)
+                return Response({
+                    'suggestions': output,
+                    'run_uid': str(dispatch.result.run_uid) if dispatch.result.run_uid else None,
+                    'invocation_uid': (
+                        str(dispatch.result.invocation_uid)
+                        if dispatch.result.invocation_uid else None
+                    ),
+                })
 
             headers = {
                 'Authorization': f'Bearer {config.api_key}',
@@ -2693,19 +2865,18 @@ URL参数:
                     suggestions = json.loads(content)
                     return Response({'suggestions': suggestions})
                 except json.JSONDecodeError:
-                    return Response({'suggestions': [], 'raw_content': content})
+                    return _fixed_ai_error(AIErrorCode.SCHEMA_INVALID, status.HTTP_400_BAD_REQUEST)
             else:
-                return Response({
-                    'error': f'AI服务调用失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return _fixed_ai_error(AIErrorCode.PROVIDER_UNAVAILABLE, status.HTTP_400_BAD_REQUEST)
 
+        except LegacyFacadeError as exc:
+            return _facade_api_response(exc)
         except requests.exceptions.Timeout:
-            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return _fixed_ai_error(AIErrorCode.PROVIDER_TIMEOUT_UNKNOWN, status.HTTP_408_REQUEST_TIMEOUT)
+        except requests.exceptions.RequestException:
+            return _fixed_ai_error(AIErrorCode.PROVIDER_CONNECT_FAILED)
+        except Exception:
+            return _fixed_ai_error(AIErrorCode.INTERNAL_ERROR)
 
     @action(detail=False, methods=['post'])
     def extract_documentation(self, request):
@@ -2718,15 +2889,48 @@ URL参数:
             api_request = ApiRequest.objects.get(id=request_id)
         except ApiRequest.DoesNotExist:
             return Response({'error': '请求不存在'}, status=status.HTTP_404_NOT_FOUND)
+        if not _api_request_accessible(api_request, request.user):
+            return Response({'error': '请求不存在'}, status=status.HTTP_404_NOT_FOUND)
 
         try:
-            config = AIServiceConfig.objects.filter(
-                role='doc_extractor',
-                is_active=True
+            config = _api_ai_configs(role='doc_extractor', user=request.user).filter(
+                is_active=True,
             ).first()
 
             if not config:
                 return Response({'error': '未找到可用的API文档提取AI配置'}, status=status.HTTP_400_BAD_REQUEST)
+
+            dispatch = dispatch_gateway_caller(
+                caller=LegacyCallerID.API_DOCUMENT_EXTRACTOR,
+                operation='extract_documentation',
+                config=config,
+                actor=request.user,
+                payload={
+                    'request': {
+                        'method': api_request.method,
+                        'url': sanitize_url_for_ai(api_request.url),
+                        'description': api_request.description,
+                        **sanitize_api_context(
+                            headers=api_request.headers,
+                            params=api_request.params,
+                            body=api_request.body,
+                        ),
+                    },
+                },
+                expected_project_uid=request.data.get('project_uid'),
+            )
+            if not dispatch.use_legacy:
+                output = dispatch.result.output
+                if type(output) is not str:
+                    raise LegacyFacadeError(AIErrorCode.SCHEMA_INVALID)
+                return Response({
+                    'documentation': output,
+                    'run_uid': str(dispatch.result.run_uid) if dispatch.result.run_uid else None,
+                    'invocation_uid': (
+                        str(dispatch.result.invocation_uid)
+                        if dispatch.result.invocation_uid else None
+                    ),
+                })
 
             request_data = {
                 'method': api_request.method,
@@ -2778,14 +2982,13 @@ URL参数: {json.dumps(request_data['params'], ensure_ascii=False)}
                 documentation = result['choices'][0]['message']['content']
                 return Response({'documentation': documentation})
             else:
-                return Response({
-                    'error': f'AI服务调用失败: {response.status_code}',
-                    'details': response.text
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return _fixed_ai_error(AIErrorCode.PROVIDER_UNAVAILABLE, status.HTTP_400_BAD_REQUEST)
 
+        except LegacyFacadeError as exc:
+            return _facade_api_response(exc)
         except requests.exceptions.Timeout:
-            return Response({'error': 'AI服务调用超时'}, status=status.HTTP_408_REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        except Exception as e:
-            return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return _fixed_ai_error(AIErrorCode.PROVIDER_TIMEOUT_UNKNOWN, status.HTTP_408_REQUEST_TIMEOUT)
+        except requests.exceptions.RequestException:
+            return _fixed_ai_error(AIErrorCode.PROVIDER_CONNECT_FAILED)
+        except Exception:
+            return _fixed_ai_error(AIErrorCode.INTERNAL_ERROR)

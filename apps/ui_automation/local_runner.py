@@ -468,6 +468,42 @@ class LocalScrollCoordinatePicker:
         except Exception:
             pass
 
+    def _sync_pages(self):
+        if self.context is None:
+            return
+
+        try:
+            context_pages = list(getattr(self.context, 'pages', []) or [])
+        except Exception:
+            context_pages = []
+
+        alive_pages = []
+        for page in self.pages:
+            try:
+                if page is not None and not page.is_closed():
+                    alive_pages.append(page)
+            except Exception:
+                continue
+        self.pages = alive_pages
+
+        for page in context_pages:
+            try:
+                if page is None or page.is_closed():
+                    continue
+            except Exception:
+                continue
+
+            if page not in self.pages:
+                self._register_page(page)
+            else:
+                self._ensure_page_hooks(page)
+                self._install_click_listener(page)
+                page_meta = self.page_meta.setdefault(id(page), {})
+                try:
+                    page_meta['url'] = str(getattr(page, 'url', '') or '')
+                except Exception:
+                    pass
+
     def _ensure_page_hooks(self, page):
         if page is None:
             return
@@ -556,6 +592,8 @@ class LocalScrollCoordinatePicker:
         return diagnostics
 
     def _get_active_page(self):
+        self._sync_pages()
+
         try:
             if self.active_page is not None and not self.active_page.is_closed():
                 return self.active_page
@@ -583,6 +621,8 @@ class LocalScrollCoordinatePicker:
         return None
 
     def _build_pages_payload(self):
+        self._sync_pages()
+
         pages_payload = []
         active_page = self._get_active_page()
         active_index = 0
@@ -770,6 +810,8 @@ class LocalScrollCoordinatePicker:
         return self._build_open_response()
 
     def read_position(self):
+        self._sync_pages()
+
         active_page = self._get_active_page()
         if active_page is None:
             raise RuntimeError('坐标采集浏览器未启动，请先重新打开采集窗口')
@@ -979,9 +1021,13 @@ class LocalScrollCoordinatePicker:
         return {'success': True}
 
     def capture_click(self, field='start', timeout=120):
+        self._sync_pages()
+
         page = self._get_active_page()
         if page is None:
             raise RuntimeError('坐标采集浏览器未启动，请先点击“打开网页”')
+
+        self._install_click_listener(page)
 
         try:
             page.bring_to_front()
@@ -1002,6 +1048,7 @@ class LocalScrollCoordinatePicker:
 
                 active_page = self._get_active_page()
                 if active_page is not None:
+                    self._install_click_listener(active_page)
                     try:
                         active_page.wait_for_timeout(100)
                     except Exception:

@@ -12,6 +12,13 @@
               :value="project.id"
             />
           </el-select>
+          <el-checkbox
+            v-model="includePageGraphSynced"
+            class="graph-sync-filter"
+            @change="loadElementTree"
+          >
+            图谱元素
+          </el-checkbox>
           <div class="header-actions">
             <el-button type="primary" size="small" @click="openCreatePageDialog()" :title="$t('uiAutomation.element.createPage')">
               <el-icon><Folder /></el-icon>
@@ -455,6 +462,7 @@ const checkedElementIds = ref([])
 const expandedKeys = ref([])
 const treeKey = ref(0) // 鐢ㄤ簬寮哄埗閲嶆柊娓叉煋鏍戠粍浠?
 const formKey = ref(0) // 鐢ㄤ簬寮哄埗閲嶆柊娓叉煋琛ㄥ崟缁勪欢
+const includePageGraphSynced = ref(false)
 
 // 琛ㄥ崟寮曠敤
 const treeRef = ref(null)
@@ -877,12 +885,86 @@ const normalizeElementForEditing = (elementData) => {
     return null
   }
 
-  const groupId = elementData.group_id ?? elementData.group?.id ?? null
+  const rawGroup = elementData.group
+  const groupId = elementData.group_id ?? (typeof rawGroup === 'object' ? rawGroup?.id : rawGroup) ?? null
   return {
     ...elementData,
     group_id: groupId,
-    page: groupId ? (getPageNameById(groupId) || elementData.group?.name || elementData.page || '') : ''
+    page: groupId ? (getPageNameById(groupId) || (typeof rawGroup === 'object' ? rawGroup?.name : '') || elementData.page || '') : ''
   }
+}
+
+const buildElementTreeNode = (elementData) => ({
+  ...elementData,
+  treeKey: getElementTreeKey(elementData.id),
+  type: 'element',
+  disabled: false
+})
+
+const findNodeByTreeKey = (nodes = [], treeKey) => {
+  for (const node of nodes) {
+    if (node.treeKey === treeKey) {
+      return node
+    }
+    const matched = findNodeByTreeKey(node.children || [], treeKey)
+    if (matched) {
+      return matched
+    }
+  }
+  return null
+}
+
+const removeNodeByTreeKey = (nodes = [], treeKey) => {
+  for (let index = 0; index < nodes.length; index += 1) {
+    if (nodes[index].treeKey === treeKey) {
+      nodes.splice(index, 1)
+      return true
+    }
+    if (removeNodeByTreeKey(nodes[index].children || [], treeKey)) {
+      return true
+    }
+  }
+  return false
+}
+
+const ensureUnassignedPageNode = () => {
+  let node = findNodeByTreeKey(treeData.value, getPageTreeKey('unassigned'))
+  if (!node) {
+    node = {
+      id: 'unassigned',
+      treeKey: getPageTreeKey('unassigned'),
+      name: 'Unassigned',
+      type: 'page',
+      disabled: false,
+      children: []
+    }
+    treeData.value.unshift(node)
+  }
+  return node
+}
+
+const upsertElementTreeNode = (elementData) => {
+  if (!elementData?.id) {
+    return
+  }
+  const normalized = normalizeElementForEditing(elementData)
+  const treeNode = buildElementTreeNode(normalized)
+  const elementKey = getElementTreeKey(normalized.id)
+  removeNodeByTreeKey(treeData.value, elementKey)
+
+  const targetPage = normalized.group_id
+    ? findNodeByTreeKey(treeData.value, getPageTreeKey(normalized.group_id))
+    : ensureUnassignedPageNode()
+  const parentNode = targetPage || ensureUnassignedPageNode()
+  parentNode.children = parentNode.children || []
+  parentNode.children.push(treeNode)
+
+  if (normalized.group_id) {
+    addExpandedKey(getPageTreeKey(normalized.group_id))
+  }
+  nextTick(() => {
+    treeRef.value?.setCheckedKeys(checkedElementTreeKeys.value)
+  })
 }
 
 const buildElementPayload = (elementData) => {
@@ -903,39 +985,8 @@ const buildElementPayload = (elementData) => {
   }
 }
 
-
-// 灏嗗叧閿彉閲忔毚闇插埌window瀵硅薄锛屾柟渚垮湪鎺у埗鍙拌皟璇?
-const exposeToWindow = () => {
-  if (typeof window !== 'undefined') {
-    window.ELEMENTS_DEBUG = {
-      treeData,
-      projects,
-      selectedElement,
-      loadElementTree,
-      treeRef: typeof treeRef !== 'undefined' ? treeRef : null,
-      expandedKeys,
-      pages,
-      $vm: { // 褰撳墠缁勪欢瀹炰緥
-        treeData: treeData.value,
-        projects: projects.value,
-        pages: pages.value,
-        expandedKeys: expandedKeys.value
-      }
-    }
-    console.log('=== Vue缁勪欢璋冭瘯淇℃伅宸叉毚闇?===')
-    console.log('Debug helpers exposed on window')
-    console.log('鎺у埗鍙板彲鐩存帴璁块棶:')
-    console.log('  window.ELEMENTS_DEBUG.treeData')
-    console.log('  window.ELEMENTS_DEBUG.projects')
-    console.log('  window.ELEMENTS_DEBUG.selectedElement')
-    console.log('==============================')
-  }
-}
-
 // 缁勪欢鎸傝浇
 onMounted(async () => {
-  console.log('=== 缁勪欢鎸傝浇寮€濮?===')
-
   if (typeof window !== 'undefined') {
     setSidebarWidth(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY) || sidebarWidth.value)
   }
@@ -943,20 +994,10 @@ onMounted(async () => {
   await loadProjects()
   await loadLocatorStrategies()
 
-  console.log('椤圭洰鏁伴噺:', projects.value.length)
-  console.log('瀹氫綅绛栫暐:', locatorStrategies.value.length)
-
   if (projects.value.length > 0) {
-    console.log('璁剧疆鍒濆椤圭洰涓?', projects.value[0].id)
     selectedProject.value = uiAutomationStore.resolveSelectedProjectId(projects.value)
     await onProjectChange()
-    console.log('onProjectChange瀹屾垚')
   }
-
-  // 鏆撮湶璋冭瘯淇℃伅
-  exposeToWindow()
-
-  console.log('=== 缁勪欢鎸傝浇瀹屾垚 ===')
 })
 
 onUnmounted(() => {
@@ -970,46 +1011,6 @@ const loadProjects = async () => {
     projects.value = response.data?.results || response.data || []
   } catch (error) {
     console.error('鑾峰彇椤圭洰鍒楄〃澶辫触:', error)
-  }
-}
-
-// 鎻愪緵鎺у埗鍙拌皟璇曞府鍔╁嚱鏁?
-const debugTree = () => {
-  if (typeof window !== 'undefined') {
-    console.log('=== 鏍戞暟鎹皟璇?===')
-    console.log('treeData:', treeData.value)
-    console.log('椤甸潰瀵硅薄:',
-      treeData.value.map(p => ({
-        id: p.id,
-        name: p.name,
-        type: p.type,
-        children: p.children?.length || 0,
-        elementChildren: p.children?.filter(c => c.type === 'element').map(e => e.name) || []
-      }))
-    )
-
-    // 鎵惧嚭鎵€鏈夊厓绱?
-    const allElements = []
-    const findElements = (nodes, parent) => {
-      nodes.forEach(node => {
-        if (node.type === 'element') {
-          allElements.push({
-            name: node.name,
-            id: node.id,
-            parent: parent
-          })
-        } else if (node.type === 'page' && node.children) {
-          findElements(node.children, node.name)
-        }
-      })
-    }
-    findElements(treeData.value, null)
-    console.log('鎵€鏈夊厓绱?', allElements)
-
-    // 鏆撮湶鍒皐indow
-    window.debugTreeData = debugTree
-    console.log('璋冭瘯鍑芥暟宸叉寕杞藉埌 window.debugTreeData()')
-    console.log('===============================')
   }
 }
 
@@ -1059,25 +1060,15 @@ const loadElementTree = async () => {
     // 骞惰鍔犺浇椤甸潰鏍戝拰鍏冪礌
     const [pageTreeResponse, elementsResponse] = await Promise.all([
       getElementGroupTree({ project: selectedProject.value }),
-      getElementTree({ project: selectedProject.value })
+      getElementTree({
+        project: selectedProject.value,
+        include_page_graph_synced: includePageGraphSynced.value ? '1' : '0'
+      })
     ])
 
     const pageNodes = buildPageTreeNodes(pageTreeResponse.data || [])
 
-    // 璋冭瘯淇℃伅 - 妫€鏌PI杩斿洖鐨勫畬鏁村搷搴旂粨鏋?
-    console.log('=== 鍔犺浇鍏冪礌鏍戣皟璇?===')
-    console.log('椤甸潰鏍戝搷搴?', pageTreeResponse)
-    console.log('鍏冪礌鍝嶅簲:', elementsResponse)
-
-    // 鎵撳嵃鍘熷鏁版嵁杩涜鍒嗘瀽
-    console.log('椤甸潰鏍戝師濮嬫暟鎹?', JSON.parse(JSON.stringify(pageTreeResponse.data || []), null, 2))
-
     const elements = elementsResponse.data?.results || elementsResponse.data || []
-    console.log('鎻愬彇鐨勫厓绱犲垪琛?', elements)
-
-    // 鑾峰彇鎵€鏈夐〉闈㈢殑ID锛岀敤浜庤皟璇?
-    const pageIds = pageNodes.map(page => page.id)
-    console.log('椤甸潰ID鍒楄〃:', pageIds)
 
     // 灏嗗厓绱犳坊鍔犲埌瀵瑰簲椤甸潰涓?
     const attachedElementIds = new Set()
@@ -1086,7 +1077,6 @@ const loadElementTree = async () => {
       pages.forEach(page => {
         // 鎵惧埌灞炰簬褰撳墠椤甸潰鐨勫厓绱?
         const pageElements = elements.filter(element => sameTreeId(element.group_id, page.id))
-        console.log(`Page ${page.name} (ID: ${page.id}) matched ${pageElements.length} elements`, pageElements)
 
         const elementNodes = pageElements.map(element => {
           attachedElementIds.add(element.id)
@@ -1100,7 +1090,6 @@ const loadElementTree = async () => {
 
         // 灏嗗厓绱犳坊鍔犲埌椤甸潰鐨勫瓙鑺傜偣涓?
         page.children = page.children ? [...page.children, ...elementNodes] : [...elementNodes]
-        console.log(`Page ${page.name} now has ${page.children.filter(c => c.type === 'element').length} element children`)
 
         // 閫掑綊澶勭悊瀛愰〉闈?
         if (page.children) {
@@ -1123,8 +1112,6 @@ const loadElementTree = async () => {
       return !attachedElementIds.has(element.id)
     })
 
-    console.log('鏈叧鑱旈〉闈㈢殑鍏冪礌:', unassignedElements)
-
     if (unassignedElements.length > 0) {
       const unassignedPage = {
         id: 'unassigned',
@@ -1140,12 +1127,10 @@ const loadElementTree = async () => {
         }))
       }
       pageNodes.unshift(unassignedPage) // 娣诲姞鍒板垪琛ㄦ渶鍓嶉潰
-      console.log(`Added ${unassignedElements.length} unassigned elements to the unassigned node`)
       // 榛樿灞曞紑鏈叧鑱旈〉闈㈣妭鐐?
       addExpandedKey(getPageTreeKey('unassigned'))
     }
 
-    console.log('鏈€缁坱reeData:', pageNodes)
     treeData.value = pageNodes
     const collectElementIds = (nodes, target = new Set()) => {
       nodes.forEach(node => {
@@ -1160,17 +1145,6 @@ const loadElementTree = async () => {
     }
     const availableElementIds = collectElementIds(pageNodes)
     checkedElementIds.value = checkedElementIds.value.filter(id => availableElementIds.has(id))
-
-    // 灏唗reeData鏆撮湶鍒皐indow锛屾柟渚垮湪鎺у埗鍙拌皟璇?
-    if (typeof window !== 'undefined') {
-      window.vue_treeData = treeData.value
-      console.log('treeData宸叉寕杞藉埌window.vue_treeData锛屽彲鍦ㄦ帶鍒跺彴鏌ョ湅')
-      console.log('褰撳墠treeData缁撴瀯:', JSON.parse(JSON.stringify(treeData.value)).map(p => ({
-        name: p.name,
-        id: p.id,
-        children: p.children?.filter(c => c.type === 'element').length || 0
-      })))
-    }
     await nextTick()
     treeRef.value?.setCheckedKeys(checkedElementTreeKeys.value)
   } catch (error) {
@@ -1187,25 +1161,10 @@ const onProjectChange = async () => {
   checkedElementIds.value = []
   suggestions.value = []
   resetCreatePageForm()
-
-  console.log('=== 椤圭洰鍒囨崲璋冭瘯 ===')
-  console.log('褰撳墠椤圭洰ID:', selectedProject.value)
-
   await Promise.all([
     loadPages(),
     loadElementTree()
   ])
-
-  console.log('椤圭洰鍒囨崲瀹屾垚锛屾鏌reeData:', treeData.value)
-  console.log('treeData闀垮害:', treeData.value.length)
-  if (treeData.value.length > 0) {
-    console.log('绗竴椤典俊鎭?', {
-      id: treeData.value[0].id,
-      name: treeData.value[0].name,
-      type: treeData.value[0].type,
-      children: treeData.value[0].children?.length || 0
-    })
-  }
 
   // 椤圭洰鍒囨崲鏃跺己鍒跺埛鏂版爲
   treeKey.value += 1
@@ -1411,11 +1370,9 @@ const handleBatchDeleteElements = async () => {
     }
     checkedElementIds.value = []
 
-    await Promise.all([
-      loadPages(),
-      loadElementTree()
-    ])
-    treeKey.value += 1
+    deletingIds.forEach(id => {
+      removeNodeByTreeKey(treeData.value, getElementTreeKey(id))
+    })
     ElMessage.success('批量删除成功')
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
@@ -1556,7 +1513,6 @@ const onNodeClick = async (data) => {
 
       // 寮哄埗鍒锋柊琛ㄥ崟锛岀‘淇濅笅鎷夋姝ｇ‘鏄剧ず
       formKey.value += 1
-      console.log('鐐瑰嚮鑺傜偣鏃秄ormKey鏇存柊涓?', formKey.value)
     } catch (error) {
       console.error('鑾峰彇鍏冪礌璇︽儏澶辫触:', error)
     }
@@ -1565,7 +1521,6 @@ const onNodeClick = async (data) => {
 
 // 鑺傜偣鍙抽敭鐐瑰嚮
 const onNodeRightClick = (event, data) => {
-  console.log('Node right click event:', event, 'Data:', data)
   event.preventDefault()
 
   // 闅愯棌鐜版湁鑿滃崟
@@ -1573,19 +1528,14 @@ const onNodeRightClick = (event, data) => {
 
   // 璁剧疆鍙抽敭鐐瑰嚮鐨勮妭鐐?
   rightClickedNode.value = data
-  console.log('Set right clicked node:', data)
-
   // 璁剧疆鑿滃崟浣嶇疆
   contextMenuX.value = event.clientX
   contextMenuY.value = event.clientY
 
   // 鏄剧ず鑿滃崟
   showContextMenu.value = true
-  console.log('Show context menu at:', contextMenuX.value, contextMenuY.value)
-
   // 娣诲姞鍏ㄥ眬鐐瑰嚮鐩戝惉鍣ㄤ互闅愯棌鑿滃崟
   const hideMenu = () => {
-    console.log('Hide context menu')
     showContextMenu.value = false
     document.removeEventListener('click', hideMenu)
   }
@@ -1622,87 +1572,44 @@ const saveElement = async () => {
 
   try {
     saving.value = true
-    console.log('=== 淇濆瓨鍏冪礌璋冭瘯 ===')
-    console.log('褰撳墠閫変腑鐨勫厓绱?', selectedElement.value)
-
     if (selectedElement.value.id) {
       const elementUpdateData = buildElementPayload(selectedElement.value)
-
-      console.log('鏇存柊鍏冪礌鏁版嵁:', elementUpdateData)
-      await updateElement(selectedElement.value.id, elementUpdateData)
-
-      // 閲嶆柊鑾峰彇瀹屾暣鐨勫厓绱犺鎯呬互纭繚鎵€鏈夊叧鑱斿瓧娈垫纭樉绀?
-      const detailResponse = await getElementDetail(selectedElement.value.id)
-      selectedElement.value = normalizeElementForEditing(detailResponse.data)
-      await loadElementTestCaseUsages(selectedElement.value.id)
-      console.log('鏇存柊鍚庤幏鍙栧埌瀹屾暣鍏冪礌璇︽儏:', selectedElement.value)
-      console.log('locator_strategy_id鍊?', selectedElement.value.locator_strategy_id, '绫诲瀷:', typeof selectedElement.value.locator_strategy_id)
-      console.log('locator_strategy瀵硅薄:', selectedElement.value.locator_strategy)
-      console.log('褰撳墠locatorStrategies:', locatorStrategies.value)
-      console.log('locatorStrategies涓槸鍚﹀寘鍚玦d=' + selectedElement.value.locator_strategy_id + ':',
-        locatorStrategies.value.find(s => s.id === selectedElement.value.locator_strategy_id))
-
+      const response = await updateElement(selectedElement.value.id, elementUpdateData)
+      selectedElement.value = normalizeElementForEditing({
+        ...response.data,
+        group_id: response.data?.group_id ?? response.data?.group?.id ?? elementUpdateData.group_id,
+        page: response.data?.page || elementUpdateData.page
+      })
+      upsertElementTreeNode(selectedElement.value)
       // 寮哄埗鍒锋柊琛ㄥ崟锛岀‘淇濅笅鎷夋姝ｇ‘鏄剧ず
       formKey.value += 1
-      console.log('formKey鏇存柊涓?', formKey.value)
-
       // 浣跨敤nextTick纭繚DOM鏇存柊
       await nextTick()
-      console.log('DOM宸叉洿鏂帮紝褰撳墠涓嬫媺妗嗙粦瀹氬€?', selectedElement.value.locator_strategy_id)
-
       ElMessage.success(t('uiAutomation.element.messages.saveSuccess'))
     } else {
       const elementData = buildElementPayload(selectedElement.value)
-
-      console.log('鍒涘缓鍏冪礌鐨勬暟鎹?', elementData)
       const response = await createElement(elementData)
-      console.log('鍒涘缓鍝嶅簲:', response)
-
-      // 閲嶆柊鑾峰彇瀹屾暣鐨勫厓绱犺鎯呬互纭繚鎵€鏈夊叧鑱斿瓧娈垫纭樉绀?
-      const detailResponse = await getElementDetail(response.data.id)
-      selectedElement.value = normalizeElementForEditing(detailResponse.data)
-      await loadElementTestCaseUsages(selectedElement.value.id)
-      console.log('鑾峰彇鍒板畬鏁村厓绱犺鎯?', selectedElement.value)
-      console.log('locator_strategy_id鍊?', selectedElement.value.locator_strategy_id, '绫诲瀷:', typeof selectedElement.value.locator_strategy_id)
-      console.log('locator_strategy瀵硅薄:', selectedElement.value.locator_strategy)
-      console.log('褰撳墠locatorStrategies:', locatorStrategies.value)
-      console.log('locatorStrategies涓槸鍚﹀寘鍚玦d=' + selectedElement.value.locator_strategy_id + ':',
-        locatorStrategies.value.find(s => s.id === selectedElement.value.locator_strategy_id))
-      console.log('el-select缁戝畾鐨勫€?', selectedElement.value.locator_strategy_id)
-
+      selectedElement.value = normalizeElementForEditing({
+        ...response.data,
+        group_id: response.data?.group_id ?? response.data?.group?.id ?? elementData.group_id,
+        page: response.data?.page || elementData.page
+      })
+      elementTestCaseUsages.value = []
+      upsertElementTreeNode(selectedElement.value)
       // 寮哄埗鍒锋柊琛ㄥ崟锛岀‘淇濅笅鎷夋姝ｇ‘鏄剧ず
       formKey.value += 1
-      console.log('formKey鏇存柊涓?', formKey.value)
-
       // 浣跨敤nextTick纭繚DOM鏇存柊
       await nextTick()
-      console.log('DOM宸叉洿鏂帮紝褰撳墠涓嬫媺妗嗙粦瀹氬€?', selectedElement.value.locator_strategy_id)
-
       ElMessage.success(t('uiAutomation.element.messages.createSuccess'))
     }
 
-    // 閲嶆柊鍔犺浇鏍?
-    console.log('寮€濮嬮噸鏂板姞杞藉厓绱犳爲...')
-    await loadElementTree()
-    console.log('Element tree reloaded')
-
-    // 寮哄埗閲嶆柊娓叉煋鏍戠粍浠?
-    treeKey.value += 1
-    console.log('鏍戠粍浠秌ey鏇存柊涓?', treeKey.value)
-
     // 寮哄埗瑙﹀彂Vue鏇存柊鍜屾爲缁勪欢鍒锋柊
     nextTick(() => {
-      console.log('nextTick - 妫€鏌reeData:', treeData.value)
-      console.log('treeRef:', treeRef.value)
-
       // 灞曞紑鏂板垱寤哄厓绱犳墍鍦ㄧ殑椤甸潰鑺傜偣
       if (selectedElement.value && selectedElement.value.group_id) {
-        console.log('灞曞紑鍏冪礌鎵€鍦ㄩ〉闈?', selectedElement.value.group_id)
         const groupTreeKey = getPageTreeKey(selectedElement.value.group_id)
         addExpandedKey(groupTreeKey)
       }
-
-      console.log('鏍戞暟鎹洿鏂板畬鎴愶紝褰撳墠expandedKeys:', expandedKeys.value)
     })
   } catch (error) {
     console.error('淇濆瓨鍏冪礌澶辫触:', error)
@@ -1763,7 +1670,6 @@ const cancelEdit = () => {
 // 鍙抽敭鑿滃崟鎿嶄綔鍑芥暟
 // 鏂板鍏冪礌
 const addContextElement = () => {
-  console.log('Add context element clicked')
   showContextMenu.value = false
   createEmptyElement()
 
@@ -1771,7 +1677,6 @@ const addContextElement = () => {
   if (rightClickedNode.value && rightClickedNode.value.type === 'page') {
     // 鐗规畩澶勭悊锛氬鏋滄槸"鏈叧鑱旈〉闈?鑺傜偣锛屼笉璁剧疆page鍜実roup_id
     if (rightClickedNode.value.id === 'unassigned') {
-      console.log('鍦ㄦ湭鍏宠仈椤甸潰鑺傜偣涓嬫坊鍔犲厓绱狅紝涓嶈缃畃age鍜実roup_id')
       return
     }
 
@@ -1785,7 +1690,6 @@ const addContextElement = () => {
 
 // 鏂板瀛愰〉闈?
 const addSubPage = () => {
-  console.log('Add sub page clicked')
   showContextMenu.value = false
 
   // 绂佹鍦?鏈叧鑱旈〉闈?鑺傜偣涓嬪垱寤哄瓙椤甸潰
@@ -1803,17 +1707,11 @@ const addSubPage = () => {
 
 // 缂栬緫鑺傜偣
 const editNode = async () => {
-  console.log('Edit node clicked, rightClickedNode:', rightClickedNode.value)
   showContextMenu.value = false
 
   if (!rightClickedNode.value) {
-    console.log('No right clicked node')
     return
   }
-
-  console.log('Editing node:', rightClickedNode.value)
-  console.log('Node type:', rightClickedNode.value.type)
-
   // 绂佹缂栬緫"鏈叧鑱旈〉闈?鑺傜偣
   if (rightClickedNode.value.id === 'unassigned') {
     ElMessage.warning('未关联页面节点不能编辑')
@@ -1822,39 +1720,29 @@ const editNode = async () => {
 
   if (rightClickedNode.value.type === 'page') {
     // 缂栬緫椤甸潰
-    console.log('Editing page node')
     editPageForm.id = rightClickedNode.value.id
     editPageForm.name = rightClickedNode.value.name
     editPageForm.description = rightClickedNode.value.description || ''
     editPageForm.parent_page = rightClickedNode.value.parent_group || null
-    console.log('Set edit page form data:', editPageForm)
-    console.log('Setting showEditPageDialog to true')
     showEditPageDialog.value = true
-    console.log('showEditPageDialog value:', showEditPageDialog.value)
   } else if (rightClickedNode.value.type === 'element') {
-    console.log('Editing element node')
     // 缂栬緫鍏冪礌 - 閫氳繃API鑾峰彇瀹屾暣鐨勫厓绱犺鎯咃紝閬垮厤浣跨敤鏍戣妭鐐圭殑澶嶆潅鏁版嵁
     try {
       const response = await getElementDetail(rightClickedNode.value.id)
       selectedElement.value = normalizeElementForEditing(response.data)
       await loadElementTestCaseUsages(rightClickedNode.value.id)
-      console.log('Set selected element for editing via API:', selectedElement.value)
-
       // 寮哄埗鍒锋柊琛ㄥ崟锛岀‘淇濅笅鎷夋姝ｇ‘鏄剧ず
       formKey.value += 1
-      console.log('缂栬緫鏃秄ormKey鏇存柊涓?', formKey.value)
     } catch (error) {
       console.error('鑾峰彇鍏冪礌璇︽儏澶辫触:', error)
       ElMessage.error(t('uiAutomation.element.messages.getDetailFailed'))
     }
   } else {
-    console.log('Unknown node type:', rightClickedNode.value.type)
   }
 }
 
 // 鍒犻櫎鑺傜偣
 const deleteNode = async () => {
-  console.log('Delete node clicked, rightClickedNode:', rightClickedNode.value)
   showContextMenu.value = false
 
   if (!rightClickedNode.value) return
@@ -1875,36 +1763,28 @@ const deleteNode = async () => {
         cancelButtonText: t('uiAutomation.common.cancel')
       }
     )
-
-    console.log('Deleting node:', rightClickedNode.value)
-
     if (rightClickedNode.value.type === 'page') {
       // 鍒犻櫎椤甸潰锛堝垎缁勶級
-      console.log('Calling deleteElementGroup with id:', rightClickedNode.value.id)
       await deleteElementGroup(rightClickedNode.value.id)
       ElMessage.success(t('uiAutomation.element.messages.pageDeleteSuccess'))
+      await Promise.all([
+        loadPages(),
+        loadElementTree()
+      ])
+      treeKey.value += 1
     } else if (rightClickedNode.value.type === 'element') {
       // 鍒犻櫎鍏冪礌
-      console.log('Calling deleteElement with id:', rightClickedNode.value.id)
+      const deletedElementId = rightClickedNode.value.id
       await deleteElement(rightClickedNode.value.id)
+      removeNodeByTreeKey(treeData.value, getElementTreeKey(deletedElementId))
+      checkedElementIds.value = checkedElementIds.value.filter(id => !sameTreeId(id, deletedElementId))
       ElMessage.success(t('uiAutomation.element.messages.deleteSuccess'))
       // 濡傛灉褰撳墠閫変腑鐨勬槸琚垹闄ょ殑鍏冪礌锛屾竻绌洪€変腑
-      if (selectedElement.value && selectedElement.value.id === rightClickedNode.value.id) {
+      if (selectedElement.value && sameTreeId(selectedElement.value.id, deletedElementId)) {
         selectedElement.value = null
         elementTestCaseUsages.value = []
       }
     }
-
-    console.log('Reload data after deletion')
-
-    // 閲嶆柊鍔犺浇鏁版嵁
-    await Promise.all([
-      loadPages(),
-      loadElementTree()
-    ])
-
-    // 寮哄埗鍒锋柊鏍戠粍浠?
-    treeKey.value += 1
   } catch (error) {
     if (error !== 'cancel') {
       console.error('鍒犻櫎澶辫触:', error)
@@ -1915,23 +1795,14 @@ const deleteNode = async () => {
 
 // 鏇存柊椤甸潰
 const updatePage = async () => {
-  console.log('Update page function called')
-  console.log('Edit page form ref:', editPageFormRef.value)
-
   if (!editPageFormRef.value) {
-    console.log('No edit page form ref')
     return
   }
 
   const validate = await editPageFormRef.value.validate()
-  console.log('Validation result:', validate)
   if (!validate) {
-    console.log('Validation failed')
     return
   }
-
-  console.log('Updating page with data:', editPageForm)
-
   try {
     // 鏋勫缓鏇存柊椤甸潰鐨勫弬鏁帮紝姝ｇ‘澶勭悊鐖堕〉闈㈠弬鏁?
     const pageData = {
@@ -2007,6 +1878,16 @@ const updatePage = async () => {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.sidebar-header :deep(.el-select) {
+  flex: 1;
+  min-width: 0;
+}
+
+.graph-sync-filter {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .header-actions {
@@ -2139,4 +2020,5 @@ const updatePage = async () => {
   color: #409eff;
 }
 </style>
+
 

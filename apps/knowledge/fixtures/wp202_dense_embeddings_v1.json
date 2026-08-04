@@ -1,0 +1,28 @@
+{
+  "schema_version": "wp202-dense-embeddings-golden/1.0",
+  "document": {
+    "title": "Synthetic Café rule",
+    "structural_path": "/document:0:root/paragraph:1:PAY-123",
+    "text": "PAY-123\n退款规则",
+    "model_input": "Title: Synthetic Café rule\nPath: /document:0:root/paragraph:1:PAY-123\nContent:\nPAY-123\n退款规则",
+    "input_sha256": "d75bba6e9359ed23c44e6a9911962c915c22479d8f7e6547fac2ff62557c93de"
+  },
+  "query": {
+    "raw_query": " Café\r\nPAY-123\t",
+    "canonical_query": "Café\nPAY-123",
+    "instruction": "Retrieve authorized TestHub knowledge evidence relevant to the query. Match business meaning and exact identifiers; do not answer the query.",
+    "model_input": "Instruct: Retrieve authorized TestHub knowledge evidence relevant to the query. Match business meaning and exact identifiers; do not answer the query.\nQuery:\nCafé\nPAY-123",
+    "input_sha256": "58fbbbc97aeb6b35c7c0331d18a1eed35541351d07485ed7c4d4fb8e7ce95709"
+  },
+  "vector": {
+    "values_prefix": [1.0, -0.5, 0.25],
+    "binary_prefix_hex": "0000803f000000bf0000803e",
+    "vector_sha256": "1393dd1c3e37a151cbd0e202eb7d24b9fa5e3fe9b59266ae6aa9bebb381c892b"
+  },
+  "cache": {
+    "schema_version": "dense-embedding-cache-key/1.0",
+    "dense_compatibility_schema_version": "dense-vector-compatibility/1.0",
+    "dense_compatibility_hash": "967b87adb284f48fda56abf9004ef2c74cec97b6df1007f766221ec2ba5a74ee",
+    "query_cache_key": "fce44e547f910c23ec09d0d35d4dca1d0e97665903003b36be5de4e15642cb62"
+  }
+}

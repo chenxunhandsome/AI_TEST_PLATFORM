@@ -182,6 +182,7 @@ class UIPageGraph(models.Model):
         ('completed', 'Completed'),
         ('failed', 'Failed'),
         ('timeout', 'Timeout'),
+        ('paused', 'Paused'),
         ('cancelled', 'Cancelled'),
     ]
 
@@ -309,6 +310,67 @@ class UIPageEdge(models.Model):
 
     def __str__(self):
         return f'{self.source_id} -> {self.target_id}: {self.trigger_text}'
+
+
+class ExternalMCPServer(models.Model):
+    """External MCP server used as knowledge context for AI UI generation."""
+
+    TRANSPORT_CHOICES = [
+        ('streamable_http', 'Streamable HTTP'),
+        ('sse', 'SSE'),
+        ('stdio', 'STDIO'),
+        ('http_jsonrpc', 'HTTP JSON-RPC'),
+    ]
+
+    project = models.ForeignKey(
+        UiProject,
+        on_delete=models.CASCADE,
+        related_name='external_mcp_servers',
+        verbose_name='Project'
+    )
+    name = models.CharField(max_length=160, verbose_name='Server Name')
+    description = models.TextField(blank=True, verbose_name='Description')
+    transport = models.CharField(
+        max_length=30,
+        choices=TRANSPORT_CHOICES,
+        default='streamable_http',
+        verbose_name='Transport'
+    )
+    endpoint_url = models.URLField(max_length=1000, blank=True, verbose_name='Endpoint URL')
+    command = models.CharField(max_length=500, blank=True, verbose_name='STDIO Command')
+    args = models.JSONField(default=list, blank=True, verbose_name='STDIO Arguments')
+    env = models.JSONField(default=dict, blank=True, verbose_name='STDIO Environment')
+    headers = models.JSONField(default=dict, blank=True, verbose_name='HTTP Headers')
+    search_tool_name = models.CharField(max_length=160, default='search', verbose_name='Search Tool Name')
+    tool_arguments_template = models.JSONField(default=dict, blank=True, verbose_name='Tool Arguments Template')
+    result_limit = models.IntegerField(default=5, verbose_name='Result Limit')
+    timeout_seconds = models.IntegerField(default=30, verbose_name='Timeout Seconds')
+    max_context_chars = models.IntegerField(default=6000, verbose_name='Max Context Chars')
+    include_in_ui_generation = models.BooleanField(default=True, verbose_name='Use In UI Generation')
+    is_active = models.BooleanField(default=True, verbose_name='Active')
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_external_mcp_servers',
+        verbose_name='Created By'
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Created At')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Updated At')
+
+    class Meta:
+        db_table = 'ui_external_mcp_servers'
+        verbose_name = 'External MCP Server'
+        verbose_name_plural = 'External MCP Servers'
+        ordering = ['project', 'name']
+        indexes = [
+            models.Index(fields=['project', 'is_active'], name='ui_ext_mcp_project_active_idx'),
+            models.Index(fields=['include_in_ui_generation'], name='ui_ext_mcp_generation_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.project.name} - {self.name}'
 
 
 class TestScript(models.Model):
@@ -811,6 +873,7 @@ class TestCaseStep(models.Model):
         ('switchTab', '切换标签页'),
         ('refreshCurrentPage', '刷新当前页'),
         ('closeCurrentPage', '关闭当前页面'),
+        ('maximizeWindow', '最大化当前页面'),
         ('canvasClick', '画布点击'),
         ('canvasDrag', '画布拖拽'),
     ]

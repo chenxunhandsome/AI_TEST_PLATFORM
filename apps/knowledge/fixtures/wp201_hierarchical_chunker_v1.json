@@ -1,0 +1,88 @@
+{
+  "schema_version": "wp201-hierarchical-chunker-golden/1.0",
+  "revision_uid": "01890f9e-4c7e-7cc2-98c4-dc0c0c07398f",
+  "processing_profile": {
+    "security_policy_version": "security/1.0",
+    "mime_policy_version": "mime/1.0",
+    "parser_registry_version": "parser-registry/1.0",
+    "parser_route_policy_version": "parser-route/1.0",
+    "tokenizer_version": "0.12.0",
+    "dlp_policy_version": "dlp/1.0"
+  },
+  "blocks": [
+    {
+      "block_id": "heading-golden",
+      "block_kind": "heading",
+      "structural_path": "/heading:0:Golden",
+      "text": "Golden rules",
+      "repeat": 1,
+      "locator": {"page": 1, "block": "heading-golden"},
+      "attributes": {"heading_level": 1},
+      "derived": false,
+      "child_refs": []
+    },
+    {
+      "block_id": "paragraph-golden",
+      "block_kind": "paragraph",
+      "structural_path": "/heading:0:Golden/paragraph:0:evidence",
+      "text": "The governed workflow keeps each transition deterministic, replayable, and tied to exact evidence. ",
+      "repeat": 185,
+      "locator": {"page": 1, "paragraph": 0, "block": "paragraph-golden"},
+      "attributes": {},
+      "derived": false,
+      "child_refs": []
+    },
+    {
+      "block_id": "table-golden",
+      "block_kind": "table",
+      "structural_path": "/heading:0:Golden/table:0:states",
+      "text": "State | Action | Expected",
+      "repeat": 1,
+      "locator": {"page": 2, "table": 0, "block": "table-golden"},
+      "attributes": {"table_header_sha256s": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]},
+      "derived": false,
+      "child_refs": []
+    },
+    {
+      "block_id": "row-golden",
+      "block_kind": "table_row",
+      "structural_path": "/heading:0:Golden/table:0:states/table_row:0:draft",
+      "text": "Draft | Submit | Approved",
+      "repeat": 1,
+      "locator": {"page": 2, "table": 0, "row": 0, "block": "row-golden"},
+      "attributes": {"table_header_sha256s": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]},
+      "derived": false,
+      "child_refs": []
+    },
+    {
+      "block_id": "comment-golden",
+      "block_kind": "comment",
+      "structural_path": "/heading:0:Golden/comment:0:review",
+      "text": "Reviewer evidence remains attached.",
+      "repeat": 1,
+      "locator": {"page": 2, "comment": 0, "block": "comment-golden"},
+      "attributes": {},
+      "derived": false,
+      "child_refs": []
+    }
+  ],
+  "expected": {
+    "source_document_sha256": "2e4381ca7fd475b15cbd3ed9ae8d1a574a636dc9655ddc1fd4250c0653b613a2",
+    "normalized_blocks_sha256": "7c8ba970bce37f7f9dbd46c695c1db5d4b88b1deb70361d43e46afaaf5427ac9",
+    "result_sha256": "8172b60e88df33c6542db9c551e38f016f10c7ed20d6d74a9dbfbf1d988714eb",
+    "chunk_uids": [
+      "df8237c42ad11128538e7a3d1856a66100f47341ee47adae86414edf7eed2ff5",
+      "c53071922bf1e154b5e3b1a9533b42cd4310f3f336a1e478acb10fc53f18b7b2",
+      "5a5592ae3fdd51dfa4374793b7a2131c6bfc0c65063095e7d3380707dc2888c0",
+      "60e1127ede97ea28fea4381e42285d4181c3102e22d1121f852f1aa05c365aa0",
+      "76594522a92e9ed771ccd33c0dfa2ae863cd46a9796f47eb47980723692bb2ad",
+      "bf3b6066e0e65365ea2fff5effaec3d782e3a7d29424d6c304c9f91f228f23f9",
+      "b3ea9436b2d2892ea44f02a580dadc34980c563e2cc2bade0e639ad96d3fc2ac",
+      "cc7ef07fe1b0209295eea7a93c5371881bc05cb3f6208c2da2db6087d1d36b9c",
+      "f55644f2a720836db16763aaac46c9b0d1418a40c1738e3dbc9d8ba7b1d48b14"
+    ],
+    "chunk_set_hash": "d4e88ea9bc073195bce9ac71f2c05da5767cc7a0aff591efddf4a3e8ac20a2d0",
+    "chunk_count": 9,
+    "adjacent_overlap_tokens": [80, 80, 80, 80, 0, 0, 0]
+  }
+}

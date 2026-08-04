@@ -8,6 +8,20 @@ class DifyConfig(models.Model):
     api_url = models.URLField(max_length=500, verbose_name='API URL', help_text='Dify API endpoint URL')
     api_key = models.CharField(max_length=500, verbose_name='API Key', help_text='Dify API密钥')
     is_active = models.BooleanField(default=True, verbose_name='是否启用')
+    project = models.ForeignKey(
+        'projects.Project',
+        on_delete=models.PROTECT,
+        related_name='dify_configs',
+        null=True,
+        blank=True,
+    )
+    secret_ref = models.ForeignKey(
+        'core.SecretRef',
+        on_delete=models.PROTECT,
+        related_name='dify_configs',
+        null=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(default=timezone.now, verbose_name='创建时间')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
     
@@ -16,6 +30,21 @@ class DifyConfig(models.Model):
         verbose_name = 'Dify配置'
         verbose_name_plural = 'Dify配置'
         ordering = ['-created_at']
+        indexes = [
+            models.Index(
+                fields=['project', 'is_active'],
+                name='dify_secret_lookup_idx',
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                check=(
+                    models.Q(project__isnull=True, secret_ref__isnull=True)
+                    | models.Q(project__isnull=False, secret_ref__isnull=False)
+                ),
+                name='dify_secret_fields_ck',
+            ),
+        ]
     
     def __str__(self):
         return f"Dify Config - {'Active' if self.is_active else 'Inactive'}"

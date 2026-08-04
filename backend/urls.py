@@ -30,6 +30,10 @@ urlpatterns = [
     path('api/requirement-analysis/', include('apps.requirement_analysis.urls')),
     path('api/ui-automation/', include('apps.ui_automation.urls')),
     path('api/app-automation/', include('apps.app_automation.urls')),  # APP自动化测试
+    # Configuration-only health endpoints stay reachable while capabilities
+    # are disabled. Their app URLConfs expose no business API in WP-101.
+    path('api/knowledge/', include('apps.knowledge.urls')),
+    path('api/ai-orchestration/', include('apps.ai_orchestration.urls')),
     path('api/', include('apps.api_testing.urls')),
     path('api/core/', include('apps.core.urls')),
     path('api/data-factory/', include('apps.data_factory.urls')),
